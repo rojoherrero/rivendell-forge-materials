@@ -1,0 +1,7 @@
+.build
+.git
+.swiftpm
+*.log
+Makefile
+README.md
+AGENTS.md

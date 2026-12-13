@@ -1,0 +1,20 @@
+version: v2
+inputs:
+  - directory: ../rivendell-forge-docs/proto
+    paths:
+      - forge/common/v1/envelope.proto
+      - forge/materials/v1/service.proto
+      - forge/materials/v1/events.proto
+plugins:
+  - remote: buf.build/apple/swift:v1.29.0
+    out: Sources/MaterialsCore/Gen/Proto
+    opt:
+      - Visibility=Public
+      - FileNaming=PathToUnderscores
+  - remote: buf.build/grpc/swift-protobuf:v2.1.1
+    out: Sources/MaterialsCore/Gen/Proto
+    opt:
+      - Visibility=Public
+      - Client=true
+      - Server=true
+      - FileNaming=PathToUnderscores
