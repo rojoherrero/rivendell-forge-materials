@@ -1,6 +1,8 @@
 PROTO_SRC := ../rivendell-forge-docs/proto
+SWIFT_IMAGE := docker.io/library/swift:6.3-noble
+COV_IGNORE_REGEX := (\.build(-coverage)?/|Tests/|/Gen/)
 
-.PHONY: gen-proto build test test-integration build-image
+.PHONY: gen-proto build test test-integration coverage build-image
 
 gen-proto:
 	podman run --rm --network=host \
@@ -20,6 +22,31 @@ test:
 
 test-integration:
 	RUN_INTEGRATION_TESTS=1 swift test --filter Integration
+
+coverage:
+	podman run --rm --network=host \
+		-v "$(CURDIR):/service:Z" \
+		-w /service \
+		$(SWIFT_IMAGE) bash -euo pipefail -c '\
+			swift test --scratch-path .build-coverage --enable-code-coverage; \
+			BIN_PATH="$$(swift build --scratch-path .build-coverage --show-bin-path)"; \
+			TEST_BIN="$$BIN_PATH/rivendell-forge-materialsPackageTests.xctest"; \
+			PROFDATA="$$BIN_PATH/codecov/default.profdata"; \
+			rm -rf coverage && mkdir -p coverage; \
+			llvm-cov report "$$TEST_BIN" \
+				-instr-profile="$$PROFDATA" \
+				--ignore-filename-regex="$(COV_IGNORE_REGEX)"; \
+			llvm-cov show "$$TEST_BIN" \
+				-instr-profile="$$PROFDATA" \
+				--ignore-filename-regex="$(COV_IGNORE_REGEX)" \
+				--format=html --output-dir=coverage; \
+			llvm-cov export "$$TEST_BIN" \
+				-instr-profile="$$PROFDATA" \
+				--ignore-filename-regex="$(COV_IGNORE_REGEX)" \
+				--format=lcov > coverage/lcov.info; \
+			echo ""; \
+			echo "Coverage reports written to coverage/index.html and coverage/lcov.info" \
+		'
 
 build-image:
 	podman build --network=host -t rivendell-forge-materials:local -f Containerfile .

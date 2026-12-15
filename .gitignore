@@ -1,5 +1,7 @@
 .build/
+.build-coverage/
 .swiftpm/
+coverage/
 *.xcodeproj
 .DS_Store
 *.log

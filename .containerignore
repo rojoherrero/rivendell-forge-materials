@@ -1,6 +1,9 @@
 .build
+.build-coverage
 .git
 .swiftpm
+coverage
+dev
 *.log
 Makefile
 README.md
