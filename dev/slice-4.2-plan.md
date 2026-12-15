@@ -70,22 +70,21 @@
 - [x] Commit Step 1.
 
 ### Step 2 — Characterization Tests & Structural Refactor
-- [ ] Extract shared test helpers (`Tests/MaterialsTests/Support/`) and add thin HTTP/gRPC characterization tests before moving code.
-- [ ] Perform mechanical structural splits:
-  - `MaterialsService.swift` → 4 files (`MaterialsService`, `MaterialsCatalogService`, `MaterialsReservationService`, `MaterialsSeedService`).
-  - `PostgresUnitOfWork.swift` → 4 files (`PostgresUnitOfWork`, `PostgresMaterialsRepo`, `PostgresReservationsRepo`, `PostgresMovementsRepo`).
-  - `OutboxRelay.swift` → `PostgresOutboxStore.swift` + `OutboxRelay.swift`.
-  - `MaterialsHTTPApp.swift` → `HTTPModels.swift` + `HTTPMiddleware.swift` + `MaterialsRoutes.swift`.
-  - `MaterialsGRPCService.swift` → `GRPCMappers.swift` + `MaterialsGRPCService.swift`.
-  - `NatsJetStreamPublisher.swift` → `NatsWireProtocol.swift` + `NatsJetStreamPublisher.swift`.
-  - Add backwards-compatible `clock` + JWKS fetch closure defaults to `JwksTokenVerifier.swift`.
-- [ ] Verify all non-test, non-generated source files are strictly **≤ 350 LOC**.
-- [ ] Verify `swift test` and `RUN_INTEGRATION_TESTS=1 swift test --filter Integration` pass.
-- [ ] Commit Step 2.
+- [x] Extract shared test helpers (`Tests/MaterialsTests/Support/`) and add thin HTTP/gRPC characterization tests before moving code.
+- [x] Perform mechanical structural splits:
+  - `MaterialsService.swift` (836 LOC) → 6 cohesive SRP files (`MaterialsService` 129, `MaterialsCatalogService` 176, `MaterialsStockService` 121, `MaterialsReservationService` 211, `MaterialsReservationResolutionService` 192, `MaterialsSeedService` 53).
+  - `PostgresUnitOfWork.swift` (551 LOC) → 4 files (`PostgresUnitOfWork` 89, `PostgresMaterialsRepo` 167, `PostgresReservationsRepo` 233, `PostgresMovementsRepo` 77).
+  - `OutboxRelay.swift` (256 LOC) → `PostgresOutboxStore.swift` (126) + `OutboxRelay.swift` (147).
+  - `MaterialsHTTPApp.swift` (487 LOC) → `HTTPModels.swift` (146) + `HTTPMiddleware.swift` (145) + `MaterialsRoutes.swift` (212).
+  - `MaterialsGRPCService.swift` (267 LOC) → `GRPCMappers.swift` (79) + `MaterialsGRPCService.swift` (193).
+  - `NatsJetStreamPublisher.swift` (255 LOC) → `NatsWireProtocol.swift` (100) + `NatsJetStreamPublisher.swift` (198).
+  - Add backwards-compatible `clock` + JWKS fetch closure defaults to `JwksTokenVerifier.swift` (252).
+- [x] Verify all non-test, non-generated source files are strictly **≤ 350 LOC** (max is **273 LOC** in `Domain/Models.swift`; max in `App/` is **211 LOC**).
+- [x] Verify `swift test` passes (live Compose `make test-integration` deferred per user decision; ephemeral `infra/compose.test.yml` proposal logged in `rivendell-forge-docs/dev/ephemeral-test-infra-proposal.md`).
 
 ### Step 3 — Expanded Unit Tests, Docs & Full Verification
-- [ ] Expand unit test suites across all 8 focused test files to achieve **≥ 80% unit coverage** on `Domain/`, `App/`, and non-DB adapters (`HTTP`, `GRPC`, `JWKS`, `NATS`, `Background`, `OutboxRelay`, `Logging`, `Config`).
-- [ ] Run `make coverage` and record before/after metrics.
-- [ ] Run `make test`, `make test-integration`, and `make build-image` (verifying `coverage/`, `.build-coverage/`, and `dev/` are excluded from build context).
-- [ ] Update `AGENTS.md`, `README.md`, and `dev/work-log.md` with the refactored module layout, `make coverage`, and Slice 4.2 summary/metrics.
-- [ ] Commit Step 3 and update `../rivendell-forge-docs/dev/progress-log.md` + `../rivendell-forge-docs/dev/slice-4-refactoring-plan.md` checklist.
+- [x] Expand unit test suites across all 8 focused test files (30 tests in 8 suites, passing in `0.108s`) hitting **99.33% line coverage** on `Domain/` + `App/` + non-DB adapters (target ≥ 80%).
+- [x] Run `make coverage` and record before/after metrics (whole-repo `MaterialsCore` lines **29.16% → 81.23%** [+52.07 pp], regions **23.27% → 83.94%** [+60.67 pp], functions **25.15% → 87.22%** [+62.07 pp]).
+- [x] Run `make test` and `make build-image` (verifying `coverage/`, `.build-coverage/`, and `dev/` are excluded from build context).
+- [x] Update `AGENTS.md`, `README.md`, and `dev/work-log.md` with the refactored module layout, `make coverage`, and Slice 4.2 summary/metrics.
+- [x] Update `../rivendell-forge-docs/dev/progress-log.md` + `../rivendell-forge-docs/dev/slice-4-refactoring-plan.md` checklist (pending explicit user approval before committing).

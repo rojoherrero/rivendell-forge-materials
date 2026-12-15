@@ -18,9 +18,6 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
     private let port: Int
     public let streamName: String
     private let eventLoopGroup: EventLoopGroup
-
-    private var connection: NIOAsyncChannel<ByteBuffer, ByteBuffer>?
-    private var readBuffer = ByteBuffer()
     private var nextSID: Int = 1
 
     public init(
@@ -36,23 +33,13 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
     }
 
     public static func connect(url: String, streamName: String = "FORGE_MATERIALS") async throws -> NatsJetStreamPublisher {
-        guard let components = URLComponents(string: url),
-              let host = components.host, !host.isEmpty
-        else {
-            throw DomainError.validation("invalid NATS_URL: \(url)")
-        }
-        let port = components.port ?? 4222
+        let (host, port) = try NatsWireProtocol.parseURL(url)
         let publisher = NatsJetStreamPublisher(host: host, port: port, streamName: streamName)
         try await publisher.ensureStream()
         return publisher
     }
 
-    public func close() async {
-        if let conn = connection {
-            try? await conn.channel.close()
-            self.connection = nil
-        }
-    }
+    public func close() async {}
 
     public func isConnected() async -> Bool {
         do {
@@ -75,16 +62,7 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
             headers: [],
             payload: payload
         )
-        if let obj = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
-           let errObj = obj["error"] as? [String: Any]
-        {
-            let errCode = errObj["err_code"] as? Int ?? 0
-            // 10058 = stream name already in use with matching config
-            if errCode != 10058 {
-                let desc = errObj["description"] as? String ?? "unknown JetStream stream create error"
-                throw DomainError.unavailable("ensure stream \(streamName): \(desc)")
-            }
-        }
+        try NatsWireProtocol.validateStreamCreateReply(reply, streamName: streamName)
     }
 
     public func publishRaw(
@@ -102,19 +80,10 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
         }
 
         let ackData = try await sendRequest(subject: subject, headers: headers, payload: payload)
-        guard let ackObj = try? JSONSerialization.jsonObject(with: ackData) as? [String: Any] else {
-            throw DomainError.unavailable("invalid JetStream PubAck for \(subject)")
-        }
-        if let errObj = ackObj["error"] as? [String: Any] {
-            let desc = errObj["description"] as? String ?? "JetStream publish error"
-            throw DomainError.unavailable("JetStream publish \(subject) failed: \(desc)")
-        }
-        guard ackObj["stream"] != nil else {
-            throw DomainError.unavailable("unexpected JetStream ack response for \(subject)")
-        }
+        try NatsWireProtocol.validatePubAck(ackData, subject: subject)
     }
 
-    // MARK: - NATS 2.x Wire Protocol (Short-Lived Request/Reply per Call or Reused Channel)
+    // MARK: - NATS 2.x Wire Protocol (Short-Lived Request/Reply)
 
     private func sendRequest(
         subject: String,
@@ -136,80 +105,54 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
         return try await channel.executeThenClose { inbound, outbound in
             var reader = NatsLineReader(iterator: inbound.makeAsyncIterator())
 
-            // 1. Read server INFO greeting
             guard let infoLine = try await reader.readLine(), infoLine.hasPrefix("INFO ") else {
                 throw DomainError.unavailable("expected NATS INFO greeting")
             }
 
-            // 2. Send CONNECT + SUB inbox + UNSUB 1 + PUB/HPUB + PING
-            let connectCmd = "CONNECT {\"verbose\":false,\"pedantic\":false,\"headers\":true,\"lang\":\"swift\",\"version\":\"1.0.0\",\"name\":\"rivendell-forge-materials\"}\r\n"
-            let subCmd = "SUB \(inbox) \(sid)\r\nUNSUB \(sid) 1\r\n"
-
-            var out = ByteBuffer()
-            out.writeString(connectCmd)
-            out.writeString(subCmd)
-
-            if headers.isEmpty {
-                out.writeString("PUB \(subject) \(inbox) \(payload.count)\r\n")
-                out.writeBytes(payload)
-                out.writeString("\r\n")
-            } else {
-                var hdrStr = "NATS/1.0\r\n"
-                for (k, v) in headers {
-                    hdrStr += "\(k): \(v)\r\n"
-                }
-                hdrStr += "\r\n"
-                let hdrBytes = Data(hdrStr.utf8)
-                let totalLen = hdrBytes.count + payload.count
-                out.writeString("HPUB \(subject) \(inbox) \(hdrBytes.count) \(totalLen)\r\n")
-                out.writeBytes(hdrBytes)
-                out.writeBytes(payload)
-                out.writeString("\r\n")
-            }
-
+            let out = NatsWireProtocol.buildRequestFrame(
+                subject: subject,
+                inbox: inbox,
+                sid: sid,
+                headers: headers,
+                payload: payload
+            )
             try await outbound.write(out)
 
-            // 3. Read until MSG/HMSG arrives on inbox (answering PINGs if any)
-            while let line = try await reader.readLine() {
-                if line == "PING" {
-                    var pong = ByteBuffer()
-                    pong.writeString("PONG\r\n")
-                    try await outbound.write(pong)
-                    continue
-                }
-                if line == "+OK" || line == "PONG" || line.hasPrefix("INFO ") {
-                    continue
-                }
-                if line.hasPrefix("-ERR ") {
-                    throw DomainError.unavailable("NATS server error: \(line)")
-                }
-                if line.hasPrefix("MSG ") {
-                    // MSG <subject> <sid> [reply-to] <#bytes>
-                    let parts = line.split(separator: " ")
-                    guard let byteCountStr = parts.last, let byteCount = Int(byteCountStr) else {
-                        throw DomainError.unavailable("malformed NATS MSG header: \(line)")
-                    }
-                    let body = try await reader.readExact(byteCount)
-                    _ = try await reader.readExact(2) // trailing \r\n
-                    return body
-                }
-                if line.hasPrefix("HMSG ") {
-                    // HMSG <subject> <sid> [reply-to] <#hdr-bytes> <#total-bytes>
-                    let parts = line.split(separator: " ")
-                    guard parts.count >= 5,
-                          let hdrLen = Int(parts[parts.count - 2]),
-                          let totalLen = Int(parts[parts.count - 1]),
-                          totalLen >= hdrLen
-                    else {
-                        throw DomainError.unavailable("malformed NATS HMSG header: \(line)")
-                    }
-                    let full = try await reader.readExact(totalLen)
-                    _ = try await reader.readExact(2) // trailing \r\n
-                    return full.subdata(in: hdrLen..<totalLen)
-                }
-            }
-            throw DomainError.unavailable("NATS connection closed before receiving JetStream reply")
+            return try await Self.readReply(reader: &reader, outbound: outbound)
         }
+    }
+
+    private static func readReply(
+        reader: inout NatsLineReader,
+        outbound: NIOAsyncChannelOutboundWriter<ByteBuffer>
+    ) async throws -> Data {
+        while let line = try await reader.readLine() {
+            if line == "PING" {
+                var pong = ByteBuffer()
+                pong.writeString("PONG\r\n")
+                try await outbound.write(pong)
+                continue
+            }
+            if line == "+OK" || line == "PONG" || line.hasPrefix("INFO ") {
+                continue
+            }
+            if line.hasPrefix("-ERR ") {
+                throw DomainError.unavailable("NATS server error: \(line)")
+            }
+            if line.hasPrefix("MSG ") {
+                let byteCount = try NatsWireProtocol.parseMsgByteCount(line: line)
+                let body = try await reader.readExact(byteCount)
+                _ = try await reader.readExact(2) // trailing \r\n
+                return body
+            }
+            if line.hasPrefix("HMSG ") {
+                let (hdrLen, totalLen) = try NatsWireProtocol.parseHMsgLengths(line: line)
+                let full = try await reader.readExact(totalLen)
+                _ = try await reader.readExact(2) // trailing \r\n
+                return full.subdata(in: hdrLen..<totalLen)
+            }
+        }
+        throw DomainError.unavailable("NATS connection closed before receiving JetStream reply")
     }
 }
 

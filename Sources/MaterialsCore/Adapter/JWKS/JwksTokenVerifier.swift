@@ -6,12 +6,15 @@ import NIOCore
 
 /// Stateless Ed25519 (EdDSA / OKP) JWT verifier backed by cached JWKS from `identity`.
 public actor JwksTokenVerifier: TokenVerifier {
+    public typealias JWKSFetcher = @Sendable (String) async throws -> Data
+
     private let jwksURL: String?
     private let expectedIssuer: String
     private let expectedAudience: String
     private let cacheTTL: TimeInterval
     private let minRefreshInterval: TimeInterval
-    private let httpClient: HTTPClient?
+    private let fetchJWKS: JWKSFetcher?
+    private let clock: any Clock
     private let logger: Logger
 
     private var keysByKID: [String: Curve25519.Signing.PublicKey] = [:]
@@ -24,6 +27,8 @@ public actor JwksTokenVerifier: TokenVerifier {
         cacheTTL: TimeInterval = 300,
         minRefreshInterval: TimeInterval = 10,
         httpClient: HTTPClient = .shared,
+        clock: any Clock = SystemClock(),
+        fetchJWKS: JWKSFetcher? = nil,
         logger: Logger = Logger(label: "materials.jwks")
     ) {
         self.jwksURL = jwksURL
@@ -31,7 +36,17 @@ public actor JwksTokenVerifier: TokenVerifier {
         self.expectedAudience = expectedAudience
         self.cacheTTL = cacheTTL
         self.minRefreshInterval = minRefreshInterval
-        self.httpClient = httpClient
+        self.clock = clock
+        self.fetchJWKS = fetchJWKS ?? { url in
+            var request = HTTPClientRequest(url: url)
+            request.method = .GET
+            let response = try await httpClient.execute(request, timeout: .seconds(5))
+            guard response.status == .ok else {
+                throw DomainError.unavailable("jwks endpoint returned HTTP \(response.status.code)")
+            }
+            let body = try await response.body.collect(upTo: 1024 * 1024)
+            return Data(buffer: body)
+        }
         self.logger = logger
     }
 
@@ -39,14 +54,16 @@ public actor JwksTokenVerifier: TokenVerifier {
     public init(
         expectedIssuer: String,
         expectedAudience: String,
-        staticKeys: [(kid: String, publicKeyBase64URL: String)]
+        staticKeys: [(kid: String, publicKeyBase64URL: String)],
+        clock: any Clock = SystemClock()
     ) throws {
         self.jwksURL = nil
         self.expectedIssuer = expectedIssuer
         self.expectedAudience = expectedAudience
         self.cacheTTL = 3600
         self.minRefreshInterval = 0
-        self.httpClient = nil
+        self.fetchJWKS = nil
+        self.clock = clock
         self.logger = Logger(label: "materials.jwks.static")
 
         var parsed: [String: Curve25519.Signing.PublicKey] = [:]
@@ -57,25 +74,18 @@ public actor JwksTokenVerifier: TokenVerifier {
             parsed[entry.kid] = try Curve25519.Signing.PublicKey(rawRepresentation: raw)
         }
         self.keysByKID = parsed
-        self.lastRefreshedAt = Date()
+        self.lastRefreshedAt = clock.now()
     }
 
     public func refresh(force: Bool = false) async throws {
-        guard let jwksURL, let httpClient else { return }
+        guard let jwksURL, let fetchJWKS else { return }
 
-        if !force, let last = lastRefreshedAt, Date().timeIntervalSince(last) < minRefreshInterval {
+        let now = clock.now()
+        if !force, let last = lastRefreshedAt, now.timeIntervalSince(last) < minRefreshInterval {
             return
         }
 
-        var request = HTTPClientRequest(url: jwksURL)
-        request.method = .GET
-        let response = try await httpClient.execute(request, timeout: .seconds(5))
-        guard response.status == .ok else {
-            throw DomainError.unavailable("jwks endpoint returned HTTP \(response.status.code)")
-        }
-
-        let body = try await response.body.collect(upTo: 1024 * 1024)
-        let data = Data(buffer: body)
+        let data = try await fetchJWKS(jwksURL)
         let jwks = try JSONDecoder().decode(JWKSResponse.self, from: data)
 
         var nextKeys: [String: Curve25519.Signing.PublicKey] = [:]
@@ -89,12 +99,12 @@ public actor JwksTokenVerifier: TokenVerifier {
             nextKeys[key.kid] = pub
         }
 
-        if nextKeys.isEmpty {
+        guard !nextKeys.isEmpty else {
             throw DomainError.unavailable("jwks contained no valid Ed25519 keys")
         }
 
         self.keysByKID = nextKeys
-        self.lastRefreshedAt = Date()
+        self.lastRefreshedAt = clock.now()
         logger.debug("refreshed JWKS keys", metadata: ["count": "\(nextKeys.count)"])
     }
 
@@ -121,8 +131,8 @@ public actor JwksTokenVerifier: TokenVerifier {
             throw DomainError.unauthorized("unsupported JWT algorithm or missing kid")
         }
 
-        // Refresh if cache is empty or stale
-        if keysByKID.isEmpty || (lastRefreshedAt.map { Date().timeIntervalSince($0) > cacheTTL } ?? true) {
+        let now = clock.now()
+        if keysByKID.isEmpty || (lastRefreshedAt.map { now.timeIntervalSince($0) > cacheTTL } ?? true) {
             try? await refresh(force: false)
         }
 
@@ -165,7 +175,7 @@ public actor JwksTokenVerifier: TokenVerifier {
         guard payload.audiences.contains(expectedAudience) else {
             throw DomainError.unauthorized("invalid JWT audience")
         }
-        let nowEpoch = Date().timeIntervalSince1970
+        let nowEpoch = clock.now().timeIntervalSince1970
         guard Double(payload.exp) > nowEpoch else {
             throw DomainError.unauthorized("JWT expired")
         }

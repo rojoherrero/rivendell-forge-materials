@@ -21,6 +21,7 @@ flowchart LR
 ```bash
 make gen-proto        # Regenerate Swift Protobuf + grpc-swift-2 stubs via Buf
 make test             # Fast unit tests with in-memory fakes
+make coverage         # Containerized Swift 6 llvm-cov HTML (coverage/index.html) & LCOV report
 make test-integration # Integration tests against Compose Postgres + NATS
 make build-image      # Build multi-stage Swift 6 OCI container
 ```
