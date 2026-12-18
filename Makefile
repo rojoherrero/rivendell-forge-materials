@@ -1,6 +1,9 @@
 PROTO_SRC := ../rivendell-forge-docs/proto
 SWIFT_IMAGE := docker.io/library/swift:6.3-noble
 COV_IGNORE_REGEX := (\.build(-coverage)?/|Tests/|/Gen/)
+TEST_INFRA := ../rivendell-forge-docs/infra/run-with-test-infra.sh
+TEST_DATABASE_URL ?= postgres://materials_user:materials_dev_pass@127.0.0.1:5433/rivendell_forge?sslmode=disable
+TEST_NATS_URL ?= nats://127.0.0.1:4223
 
 .PHONY: gen-proto build test test-integration coverage build-image
 
@@ -21,7 +24,7 @@ test:
 	swift test
 
 test-integration:
-	RUN_INTEGRATION_TESTS=1 swift test --filter Integration
+	RUN_INTEGRATION_TESTS=1 DATABASE_URL="$(TEST_DATABASE_URL)" NATS_URL="$(TEST_NATS_URL)" $(TEST_INFRA) swift test --filter Integration
 
 coverage:
 	podman run --rm --network=host \

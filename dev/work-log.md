@@ -28,3 +28,11 @@ Chronological record of completed slices, refactors, verification results, and m
   - Functions: **25.15% → 87.22%** (+62.07 pp)
 - **`Domain/` + `App/` + non-DB adapters line coverage:** **99.33%** (`Domain/*` 100%, `App/*` 99.61–100%, `HTTP/*` 98.47–100%, `GRPC/*` 100%, `NATS/*` 96.47–100%, `JWKS` 98.98%, `OutboxRelay` 98.59%, `ReservationSweeper` 100%, `Config` 100%, `DailyJSONLogHandler` 96.21%).
 - **Verification:** `make test` (30/30 green), `make coverage` (`coverage/index.html` + `coverage/lcov.info`), `make build-image` (`rivendell-forge-materials:local`). *(Live Postgres/NATS `make test-integration` deferred pending independent ephemeral test stack tracked in `rivendell-forge-docs/dev/ephemeral-test-infra-proposal.md`.)*
+
+
+---
+
+## 2026-12-18 — Slice 4.5: Ephemeral Integration Test Stack
+
+- Wired `make test-integration` in `Makefile` to run `RUN_INTEGRATION_TESTS=1 swift test --filter Integration` via `../rivendell-forge-docs/infra/run-with-test-infra.sh` against the RAM-backed `tmpfs` test stack (`127.0.0.1:5433` Postgres + `127.0.0.1:4223` NATS JetStream).
+- Verified `materialsIntegrationPostgresNatsHTTPAndGRPC()` passes cleanly in `0.36s` with automatic teardown.
