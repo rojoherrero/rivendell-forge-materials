@@ -27,9 +27,12 @@ private func makeTestJWT(privKey: Curve25519.Signing.PrivateKey, roles: [String]
         return
     }
 
-    let cfg = Config.fromEnv()
+    let cfg = try Config.load()
     let logger = Logger(label: "materials.integration")
-    let pgConfig = try PostgresConfigParser.parse(databaseURL: cfg.databaseURL)
+    let pgConfig = try PostgresConfigParser.parse(
+        databaseURL: cfg.database.url,
+        maxConnections: cfg.database.maxConnections
+    )
     let pgClient = PostgresClient(configuration: pgConfig)
     let pgTask = Task { await pgClient.run() }
     defer { pgTask.cancel() }
@@ -51,7 +54,7 @@ private func makeTestJWT(privKey: Curve25519.Signing.PrivateKey, roles: [String]
         logger: logger
     )
 
-    let natsPublisher = try await NatsJetStreamPublisher.connect(url: cfg.natsURL, streamName: cfg.materialsStreamName)
+    let natsPublisher = try await NatsJetStreamPublisher.connect(url: cfg.nats.url, streamName: cfg.nats.streamName)
     defer {
         Task { await natsPublisher.close() }
     }
@@ -59,8 +62,8 @@ private func makeTestJWT(privKey: Curve25519.Signing.PrivateKey, roles: [String]
     let privKey = Curve25519.Signing.PrivateKey()
     let pubB64 = JwksTokenVerifier.base64URLEncode(privKey.publicKey.rawRepresentation)
     let verifier = try JwksTokenVerifier(
-        expectedIssuer: cfg.jwtIssuer,
-        expectedAudience: cfg.jwtAudience,
+        expectedIssuer: cfg.auth.issuer,
+        expectedAudience: cfg.auth.audience,
         staticKeys: [(kid: "it-key", publicKeyBase64URL: pubB64)]
     )
     let stewardToken = try makeTestJWT(privKey: privKey, roles: ["steward"])

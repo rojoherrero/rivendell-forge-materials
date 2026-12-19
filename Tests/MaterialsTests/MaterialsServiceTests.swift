@@ -397,4 +397,40 @@ struct MaterialsServiceTests {
             _ = try await svc.consumeReservation(caller: master, reservationID: res4.reservation.id, reason: "x", correlationID: "c12")
         }
     }
+
+    @Test func defaultReservationTTLAppliesOnlyWhenCallerOmitsTTL() async throws {
+        let uow = InMemoryMaterialsUoW()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = FakeClock(now)
+        let svc = MaterialsService(uow: uow, clock: clock, defaultReservationTTLSeconds: 900)
+        let master = makeClaims(roles: [.masterSmith])
+
+        let mat = try await svc.createMaterial(
+            caller: makeClaims(roles: [.steward]),
+            input: CreateMaterialInput(code: "iron", name: "Iron", category: .metal, unit: .ingot, rarity: .common, initialQty: 10, lowStockThreshold: 1),
+            correlationID: "ttl-1"
+        )
+
+        let defaulted = try await svc.reserveMaterials(
+            caller: master,
+            reservationKey: "ttl-default",
+            commissionID: "c-ttl",
+            items: [ReservationItem(materialID: mat.id, quantity: 2)],
+            ttlSeconds: nil,
+            reason: "auto ttl",
+            correlationID: "ttl-2"
+        )
+        #expect(defaulted.reservation.expiresAt == now.addingTimeInterval(900))
+
+        let explicitNoExpiry = try await svc.reserveMaterials(
+            caller: master,
+            reservationKey: "ttl-zero",
+            commissionID: "c-ttl",
+            items: [ReservationItem(materialID: mat.id, quantity: 2)],
+            ttlSeconds: 0,
+            reason: "explicit none",
+            correlationID: "ttl-3"
+        )
+        #expect(explicitNoExpiry.reservation.expiresAt == nil)
+    }
 }

@@ -13,6 +13,7 @@ public actor JwksTokenVerifier: TokenVerifier {
     private let expectedAudience: String
     private let cacheTTL: TimeInterval
     private let minRefreshInterval: TimeInterval
+    private let jwtLeeway: TimeInterval
     private let fetchJWKS: JWKSFetcher?
     private let clock: any Clock
     private let logger: Logger
@@ -26,6 +27,8 @@ public actor JwksTokenVerifier: TokenVerifier {
         expectedAudience: String,
         cacheTTL: TimeInterval = 300,
         minRefreshInterval: TimeInterval = 10,
+        httpTimeout: TimeInterval = 5,
+        jwtLeeway: TimeInterval = 30,
         httpClient: HTTPClient = .shared,
         clock: any Clock = SystemClock(),
         fetchJWKS: JWKSFetcher? = nil,
@@ -36,11 +39,13 @@ public actor JwksTokenVerifier: TokenVerifier {
         self.expectedAudience = expectedAudience
         self.cacheTTL = cacheTTL
         self.minRefreshInterval = minRefreshInterval
+        self.jwtLeeway = max(0, jwtLeeway)
         self.clock = clock
+        let timeoutMs = max(1, Int64((httpTimeout * 1_000.0).rounded()))
         self.fetchJWKS = fetchJWKS ?? { url in
             var request = HTTPClientRequest(url: url)
             request.method = .GET
-            let response = try await httpClient.execute(request, timeout: .seconds(5))
+            let response = try await httpClient.execute(request, timeout: .milliseconds(timeoutMs))
             guard response.status == .ok else {
                 throw DomainError.unavailable("jwks endpoint returned HTTP \(response.status.code)")
             }
@@ -55,6 +60,7 @@ public actor JwksTokenVerifier: TokenVerifier {
         expectedIssuer: String,
         expectedAudience: String,
         staticKeys: [(kid: String, publicKeyBase64URL: String)],
+        jwtLeeway: TimeInterval = 0,
         clock: any Clock = SystemClock()
     ) throws {
         self.jwksURL = nil
@@ -62,6 +68,7 @@ public actor JwksTokenVerifier: TokenVerifier {
         self.expectedAudience = expectedAudience
         self.cacheTTL = 3600
         self.minRefreshInterval = 0
+        self.jwtLeeway = max(0, jwtLeeway)
         self.fetchJWKS = nil
         self.clock = clock
         self.logger = Logger(label: "materials.jwks.static")
@@ -176,7 +183,7 @@ public actor JwksTokenVerifier: TokenVerifier {
             throw DomainError.unauthorized("invalid JWT audience")
         }
         let nowEpoch = clock.now().timeIntervalSince1970
-        guard Double(payload.exp) > nowEpoch else {
+        guard Double(payload.exp) + jwtLeeway > nowEpoch else {
             throw DomainError.unauthorized("JWT expired")
         }
         guard let identityID = UUID(uuidString: payload.sub) else {

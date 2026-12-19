@@ -63,10 +63,16 @@ public struct ReserveMaterialsOutput: Sendable, Equatable {
 public struct MaterialsService: Sendable {
     let uow: any UnitOfWork
     let clock: any Clock
+    let defaultReservationTTLSeconds: Int64
 
-    public init(uow: any UnitOfWork, clock: any Clock = SystemClock()) {
+    public init(
+        uow: any UnitOfWork,
+        clock: any Clock = SystemClock(),
+        defaultReservationTTLSeconds: Int64 = 0
+    ) {
         self.uow = uow
         self.clock = clock
+        self.defaultReservationTTLSeconds = max(0, defaultReservationTTLSeconds)
     }
 
     // MARK: - Shared Internal Helpers

@@ -3,7 +3,11 @@ import Logging
 import PostgresNIO
 
 public enum PostgresConfigParser {
-    public static func parse(databaseURL: String) throws -> PostgresClient.Configuration {
+    public static func parse(
+        databaseURL: String,
+        maxConnections: Int? = nil,
+        sslModeOverride: String? = nil
+    ) throws -> PostgresClient.Configuration {
         guard let components = URLComponents(string: databaseURL),
               let host = components.host, !host.isEmpty
         else {
@@ -18,14 +22,36 @@ public enum PostgresConfigParser {
             throw DomainError.validation("DATABASE_URL missing database name")
         }
 
-        return PostgresClient.Configuration(
+        let sslMode = sslModeOverride
+            ?? components.queryItems?.first(where: { $0.name == "sslmode" })?.value
+            ?? "disable"
+        let tls = try parseTLS(sslMode: sslMode)
+
+        var config = PostgresClient.Configuration(
             host: host,
             port: port,
             username: username,
             password: password,
             database: database,
-            tls: .disable
+            tls: tls
         )
+        if let maxConnections, maxConnections > 0 {
+            config.options.maximumConnections = maxConnections
+        }
+        return config
+    }
+
+    private static func parseTLS(sslMode: String) throws -> PostgresClient.Configuration.TLS {
+        switch sslMode.lowercased() {
+        case "disable":
+            return .disable
+        case "allow", "prefer":
+            return .prefer(.makeClientConfiguration())
+        case "require", "verify-ca", "verify-full":
+            return .require(.makeClientConfiguration())
+        default:
+            throw DomainError.validation("invalid PostgreSQL sslmode '\(sslMode)'")
+        }
     }
 }
 

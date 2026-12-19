@@ -9,6 +9,7 @@ public struct OutboxRelay: Service, Sendable {
     private let wakeup: OutboxWakeup
     private let pollInterval: Duration
     private let batchSize: Int
+    private let publishTimeout: Duration
     private let baseBackoffSeconds: Double
     private let maxBackoffSeconds: Double
     private let clock: any Clock
@@ -20,6 +21,9 @@ public struct OutboxRelay: Service, Sendable {
         wakeup: OutboxWakeup,
         pollInterval: Duration = .milliseconds(250),
         batchSize: Int = 50,
+        publishTimeout: Duration = .seconds(5),
+        baseBackoffSeconds: Double = 1,
+        maxBackoffSeconds: Double = 30,
         logger: Logger = Logger(label: "materials.outbox.relay")
     ) {
         self.init(
@@ -28,6 +32,9 @@ public struct OutboxRelay: Service, Sendable {
             wakeup: wakeup,
             pollInterval: pollInterval,
             batchSize: batchSize,
+            publishTimeout: publishTimeout,
+            baseBackoffSeconds: baseBackoffSeconds,
+            maxBackoffSeconds: maxBackoffSeconds,
             clock: SystemClock(),
             logger: logger
         )
@@ -39,6 +46,7 @@ public struct OutboxRelay: Service, Sendable {
         wakeup: OutboxWakeup,
         pollInterval: Duration = .milliseconds(250),
         batchSize: Int = 50,
+        publishTimeout: Duration = .seconds(5),
         baseBackoffSeconds: Double = 1,
         maxBackoffSeconds: Double = 30,
         clock: any Clock = SystemClock(),
@@ -49,6 +57,7 @@ public struct OutboxRelay: Service, Sendable {
         self.wakeup = wakeup
         self.pollInterval = pollInterval
         self.batchSize = batchSize
+        self.publishTimeout = publishTimeout
         self.baseBackoffSeconds = baseBackoffSeconds
         self.maxBackoffSeconds = maxBackoffSeconds
         self.clock = clock
@@ -106,12 +115,7 @@ public struct OutboxRelay: Service, Sendable {
         return try await store.withPendingBatch(now: now, limit: batchSize) { batch in
             for rec in batch.records {
                 do {
-                    try await publisher.publishRaw(
-                        subject: rec.subject,
-                        eventID: rec.eventID,
-                        correlationID: rec.correlationID,
-                        payload: rec.payload
-                    )
+                    try await publishWithTimeout(rec)
                     try await batch.markPublished(id: rec.id, publishedAt: clock.now())
                 } catch {
                     let backoff = Self.backoffSeconds(
@@ -143,5 +147,26 @@ public struct OutboxRelay: Service, Sendable {
     public static func backoffSeconds(attempts: Int32, base: Double = 1, max: Double = 30) -> Double {
         let shift = Swift.min(Swift.max(Int(attempts), 0), 10)
         return Swift.min(base * Double(1 << shift), max)
+    }
+
+    private func publishWithTimeout(_ rec: OutboxRecord) async throws {
+        let timeout = self.publishTimeout
+        let pub = self.publisher
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await pub.publishRaw(
+                    subject: rec.subject,
+                    eventID: rec.eventID,
+                    correlationID: rec.correlationID,
+                    payload: rec.payload
+                )
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw DomainError.unavailable("outbox publish timed out after \(timeout)")
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
     }
 }

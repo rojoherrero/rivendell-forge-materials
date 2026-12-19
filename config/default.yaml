@@ -1,0 +1,44 @@
+# Default non-secret configuration for rivendell-forge-materials (ADR 0011).
+# Baked into /etc/forge/default.yaml in the container image.
+# Never place secrets (DB passwords) here.
+
+server:
+  port: 8083
+  grpc_port: 9093
+
+database:
+  host: localhost
+  port: 5432
+  name: rivendell_forge
+  user: materials_user
+  ssl_mode: disable
+  max_connections: 10
+
+nats:
+  url: nats://localhost:4222
+  stream_name: FORGE_MATERIALS
+
+outbox:
+  poll_interval: 250ms
+  batch_size: 50
+  publish_timeout: 5s
+  base_backoff: 1s
+  max_backoff: 30s
+
+auth:
+  jwks_url: http://localhost:8081/.well-known/jwks.json
+  issuer: rivendell-forge-identity
+  audience: rivendell-forge
+  jwks_cache_ttl: 5m
+  jwks_min_refresh_interval: 10s
+  jwks_http_timeout: 5s
+  jwt_leeway: 30s
+
+materials:
+  seed_default_materials: false
+  reservation_sweep_interval: 5s
+  reservation_default_ttl: 0s
+
+logging:
+  dir: ""
+  level: info

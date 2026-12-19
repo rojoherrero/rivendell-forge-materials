@@ -217,4 +217,37 @@ struct JwksTokenVerifierTests {
             try await failingVerifier.refresh(force: true)
         }
     }
+
+    @Test func jwtLeewayAcceptsRecentlyExpiredTokenWithinWindow() async throws {
+        let priv = Curve25519.Signing.PrivateKey()
+        let pubB64 = JwksTokenVerifier.base64URLEncode(priv.publicKey.rawRepresentation)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = FakeClock(now)
+
+        let strictVerifier = try JwksTokenVerifier(
+            expectedIssuer: "rivendell-forge-identity",
+            expectedAudience: "rivendell-forge",
+            staticKeys: [(kid: "k1", publicKeyBase64URL: pubB64)],
+            jwtLeeway: 1,
+            clock: clock
+        )
+        let lenientVerifier = try JwksTokenVerifier(
+            expectedIssuer: "rivendell-forge-identity",
+            expectedAudience: "rivendell-forge",
+            staticKeys: [(kid: "k1", publicKeyBase64URL: pubB64)],
+            jwtLeeway: 30,
+            clock: clock
+        )
+
+        let expired15sAgo = try TestJWT.sign(
+            privateKey: priv,
+            kid: "k1",
+            exp: Int64(now.timeIntervalSince1970) - 15
+        )
+        await #expect(throws: DomainError.self) {
+            _ = try await strictVerifier.verify(token: expired15sAgo)
+        }
+        let claims = try await lenientVerifier.verify(token: expired15sAgo)
+        #expect(claims.hasRole(.steward))
+    }
 }

@@ -35,50 +35,76 @@ func runHealthcheck(port: Int) async -> Int32 {
 @main
 struct MaterialsMain {
     static func main() async throws {
-        let cfg = Config.fromEnv()
-
         if CommandLine.arguments.contains("--healthcheck") {
-            let code = await runHealthcheck(port: cfg.port)
+            let port: Int
+            do {
+                port = try Config.loadHealthcheckPort()
+            } catch {
+                FileHandle.standardError.write(Data("load healthcheck port: \(error)\n".utf8))
+                Foundation.exit(1)
+            }
+            let code = await runHealthcheck(port: port)
             Foundation.exit(code)
         }
 
-        let logSink = try ForgeLogging.bootstrap(logDir: cfg.logDir)
+        let cfg: Config
+        do {
+            cfg = try Config.load()
+        } catch {
+            FileHandle.standardError.write(Data("load config: \(error)\n".utf8))
+            Foundation.exit(1)
+        }
+
+        let logLevel = try cfg.logging.logLevel()
+        let logSink = try ForgeLogging.bootstrap(logDir: cfg.logging.logDir, level: logLevel)
         defer { logSink?.close() }
         let logger = Logger(label: "materials.main")
+        logger.info("configuration loaded", metadata: ["config": "\(cfg)"])
 
-        let pgConfig = try PostgresConfigParser.parse(databaseURL: cfg.databaseURL)
+        let pgConfig = try PostgresConfigParser.parse(
+            databaseURL: cfg.database.url,
+            maxConnections: cfg.database.maxConnections
+        )
         let pgClient = PostgresClient(configuration: pgConfig)
         let pgTask = Task { await pgClient.run() }
 
         do {
             try await PostgresMigrations.run(client: pgClient, logger: logger)
-            logger.info("postgres connected and migrations applied")
+            logger.info(
+                "postgres connected and migrations applied",
+                metadata: ["max_connections": "\(pgConfig.options.maximumConnections)"]
+            )
 
             let natsPublisher = try await NatsJetStreamPublisher.connect(
-                url: cfg.natsURL,
-                streamName: cfg.materialsStreamName
+                url: cfg.nats.url,
+                streamName: cfg.nats.streamName
             )
-            logger.info("nats jetstream connected", metadata: ["stream": "\(cfg.materialsStreamName)"])
+            logger.info("nats jetstream connected", metadata: ["stream": "\(cfg.nats.streamName)"])
 
             let jwksVerifier = JwksTokenVerifier(
-                jwksURL: cfg.identityJwksURL,
-                expectedIssuer: cfg.jwtIssuer,
-                expectedAudience: cfg.jwtAudience,
-                cacheTTL: cfg.jwksCacheTTL,
-                minRefreshInterval: cfg.jwksMinRefreshInterval
+                jwksURL: cfg.auth.jwksURL,
+                expectedIssuer: cfg.auth.issuer,
+                expectedAudience: cfg.auth.audience,
+                cacheTTL: cfg.auth.jwksCacheTTL,
+                minRefreshInterval: cfg.auth.jwksMinRefreshInterval,
+                httpTimeout: cfg.auth.jwksHTTPTimeout,
+                jwtLeeway: cfg.auth.jwtLeeway
             )
             do {
                 try await jwksVerifier.refresh(force: true)
-                logger.info("initial JWKS fetched", metadata: ["url": "\(cfg.identityJwksURL)"])
+                logger.info("initial JWKS fetched", metadata: ["url": "\(cfg.auth.jwksURL)"])
             } catch {
                 logger.warning("initial JWKS fetch failed; will retry on demand", metadata: ["error": "\(error)"])
             }
 
             let outboxWakeup = OutboxWakeup()
             let uow = PostgresUnitOfWork(client: pgClient, wakeup: outboxWakeup)
-            let materialsService = MaterialsService(uow: uow)
+            let materialsService = MaterialsService(
+                uow: uow,
+                defaultReservationTTLSeconds: Int64(cfg.materials.reservationDefaultTTL.rounded())
+            )
 
-            if cfg.seedDefaultMaterials {
+            if cfg.materials.seedDefaultMaterials {
                 let seeded = try await materialsService.seedDefaultMaterialsIfEmpty()
                 if seeded > 0 {
                     logger.info("seeded default materials catalog", metadata: ["count": "\(seeded)"])
@@ -93,16 +119,25 @@ struct MaterialsMain {
             )
             let httpApp = Application(
                 router: router,
-                configuration: .init(address: .hostname("0.0.0.0", port: cfg.port)),
+                configuration: .init(address: .hostname("0.0.0.0", port: cfg.server.port)),
                 logger: Logger(label: "materials.http")
             )
 
             let grpcProvider = MaterialsGRPCProvider(service: materialsService, verifier: jwksVerifier)
-            let grpcServer = MaterialsGRPCServerService(port: cfg.grpcPort, provider: grpcProvider)
-            let outboxRelay = OutboxRelay(client: pgClient, publisher: natsPublisher, wakeup: outboxWakeup)
+            let grpcServer = MaterialsGRPCServerService(port: cfg.server.grpcPort, provider: grpcProvider)
+            let outboxRelay = OutboxRelay(
+                client: pgClient,
+                publisher: natsPublisher,
+                wakeup: outboxWakeup,
+                pollInterval: ConfigDuration.toSwiftDuration(cfg.outbox.pollInterval),
+                batchSize: cfg.outbox.batchSize,
+                publishTimeout: ConfigDuration.toSwiftDuration(cfg.outbox.publishTimeout),
+                baseBackoffSeconds: cfg.outbox.baseBackoff,
+                maxBackoffSeconds: cfg.outbox.maxBackoff
+            )
             let sweeper = ReservationSweeper(
                 service: materialsService,
-                interval: .seconds(cfg.reservationSweepIntervalSeconds)
+                interval: ConfigDuration.toSwiftDuration(cfg.materials.reservationSweepInterval)
             )
 
             let serviceGroup = ServiceGroup(

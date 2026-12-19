@@ -116,4 +116,28 @@ struct OutboxRelayTests {
         _ = PostgresUnitOfWork(client: pgClient, wakeup: wakeup)
         _ = OutboxRelay(client: pgClient, publisher: publisher, wakeup: wakeup)
     }
+
+    @Test func relaySchedulesRetryOnPublishTimeout() async throws {
+        struct SlowPublisher: RawEventPublisher {
+            func publishRaw(subject: String, eventID: UUID, correlationID: String, payload: Data) async throws {
+                try await Task.sleep(for: .seconds(2))
+            }
+        }
+
+        let store = FakeOutboxStore()
+        let rec = OutboxRecord(id: 77, eventID: UUID(), subject: "forge.materials.v1.created", correlationID: "t1", payload: Data(), attempts: 0)
+        store.enqueueBatch([rec])
+
+        let relay = OutboxRelay(
+            store: store,
+            publisher: SlowPublisher(),
+            wakeup: OutboxWakeup(),
+            publishTimeout: .milliseconds(30),
+            clock: FakeClock()
+        )
+        let processed = try await relay.processBatch()
+        #expect(processed == 1)
+        #expect(store.failed().count == 1)
+        #expect(store.failed()[0].lastError.contains("timed out"))
+    }
 }

@@ -103,7 +103,8 @@ extension MaterialsService {
         let merged = try mergeAndValidateItems(items)
         let trimmedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = clock.now()
-        let expiresAt: Date? = ttlSeconds.flatMap { $0 > 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
+        let effectiveTTL: Int64? = ttlSeconds ?? (defaultReservationTTLSeconds > 0 ? defaultReservationTTLSeconds : nil)
+        let expiresAt: Date? = effectiveTTL.flatMap { $0 > 0 ? now.addingTimeInterval(TimeInterval($0)) : nil }
 
         return try await uow.withinTransaction { tx in
             if let existing = try await tx.findReservation(key: key) {

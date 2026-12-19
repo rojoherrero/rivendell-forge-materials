@@ -4,65 +4,36 @@ import ServiceLifecycle
 import Testing
 @testable import MaterialsCore
 
-@Suite("Config, Logging, Sweeper & Domain Infrastructure")
+@Suite("Logging, Postgres Config, Sweeper & Domain Infrastructure")
 struct InfrastructureTests {
-    @Test func configFromEnvParsesDefaultsOverridesAndClamping() {
-        let defaults = Config.fromEnv([:])
-        #expect(defaults.port == 8083)
-        #expect(defaults.grpcPort == 9093)
-        #expect(defaults.materialsStreamName == "FORGE_MATERIALS")
-        #expect(!defaults.seedDefaultMaterials)
-        #expect(defaults.reservationSweepIntervalSeconds == 5)
-        #expect(defaults.logDir == nil)
-
-        let custom = Config.fromEnv([
-            "PORT": "9000",
-            "GRPC_PORT": "9999",
-            "DATABASE_URL": "  postgres://u:p@db:5432/mydb  ",
-            "NATS_URL": "nats://nats:4222",
-            "IDENTITY_JWKS_URL": "http://id/.well-known/jwks.json",
-            "JWT_ISSUER": "custom-iss",
-            "JWT_AUDIENCE": "custom-aud",
-            "JWKS_CACHE_TTL_SECS": "60",
-            "JWKS_MIN_REFRESH_SECS": "3",
-            "MATERIALS_STREAM_NAME": "CUSTOM_STREAM",
-            "SEED_DEFAULT_MATERIALS": "TRUE",
-            "RESERVATION_SWEEP_INTERVAL_SECS": "0",
-            "LOG_DIR": "  /tmp/forge-logs  ",
-        ])
-        #expect(custom.port == 9000)
-        #expect(custom.grpcPort == 9999)
-        #expect(custom.databaseURL == "postgres://u:p@db:5432/mydb")
-        #expect(custom.jwtIssuer == "custom-iss")
-        #expect(custom.jwtAudience == "custom-aud")
-        #expect(custom.jwksCacheTTL == 60)
-        #expect(custom.jwksMinRefreshInterval == 3)
-        #expect(custom.materialsStreamName == "CUSTOM_STREAM")
-        #expect(custom.seedDefaultMaterials)
-        #expect(custom.reservationSweepIntervalSeconds == 1)
-        #expect(custom.logDir == "/tmp/forge-logs")
-
-        let blankLogDir = Config.fromEnv(["LOG_DIR": "   ", "SEED_DEFAULT_MATERIALS": "yes"])
-        #expect(blankLogDir.logDir == nil)
-        #expect(blankLogDir.seedDefaultMaterials)
-    }
-
-    @Test func postgresConfigParserHandlesValidAndInvalidURLs() throws {
-        let cfg = try PostgresConfigParser.parse(databaseURL: "postgres://mat:secret@db.local:5439/forge_db?sslmode=disable")
+    @Test func postgresConfigParserHandlesValidTLSAndInvalidURLs() throws {
+        let cfg = try PostgresConfigParser.parse(
+            databaseURL: "postgres://mat:secret@db.local:5439/forge_db?sslmode=disable",
+            maxConnections: 16
+        )
         #expect(cfg.host == "db.local")
         #expect(cfg.port == 5439)
         #expect(cfg.username == "mat")
+        #expect(cfg.password == "secret")
         #expect(cfg.database == "forge_db")
+        #expect(cfg.options.maximumConnections == 16)
 
         let defaultCfg = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/forge")
         #expect(defaultCfg.port == 5432)
         #expect(defaultCfg.username == "materials_user")
+
+        _ = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/forge?sslmode=prefer")
+        _ = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/forge?sslmode=require")
+        _ = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/forge", sslModeOverride: "verify-full")
 
         #expect(throws: DomainError.self) {
             _ = try PostgresConfigParser.parse(databaseURL: "not a url")
         }
         #expect(throws: DomainError.self) {
             _ = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/")
+        }
+        #expect(throws: DomainError.self) {
+            _ = try PostgresConfigParser.parse(databaseURL: "postgres://localhost/forge?sslmode=bogus")
         }
     }
 
