@@ -2,6 +2,7 @@ import Foundation
 import Logging
 import PostgresNIO
 import ServiceLifecycle
+import Tracing
 
 public struct OutboxRelay: Service, Sendable {
     private let store: any OutboxBatchStore
@@ -152,21 +153,47 @@ public struct OutboxRelay: Service, Sendable {
     private func publishWithTimeout(_ rec: OutboxRecord) async throws {
         let timeout = self.publishTimeout
         let pub = self.publisher
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await pub.publishRaw(
-                    subject: rec.subject,
-                    eventID: rec.eventID,
-                    correlationID: rec.correlationID,
-                    payload: rec.payload
-                )
+        let parentContext = TracePropagation.extractContext(
+            traceparent: rec.traceparent,
+            tracestate: rec.tracestate
+        )
+        try await withSpan("\(rec.subject) publish", context: parentContext, ofKind: .producer) { span in
+            span.attributes["messaging.system"] = "nats"
+            span.attributes["messaging.destination.name"] = rec.subject
+            span.attributes["messaging.message.id"] = rec.eventID.uuidString.lowercased()
+            if !rec.correlationID.isEmpty {
+                span.attributes["forge.correlation_id"] = rec.correlationID
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                throw DomainError.unavailable("outbox publish timed out after \(timeout)")
+
+            let traceHeaders = TracePropagation.natsTraceHeaders(
+                from: span.context,
+                fallbackTraceparent: rec.traceparent,
+                fallbackTracestate: rec.tracestate
+            )
+
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask {
+                        try await pub.publishRaw(
+                            subject: rec.subject,
+                            eventID: rec.eventID,
+                            correlationID: rec.correlationID,
+                            traceHeaders: traceHeaders,
+                            payload: rec.payload
+                        )
+                    }
+                    group.addTask {
+                        try await Task.sleep(for: timeout)
+                        throw DomainError.unavailable("outbox publish timed out after \(timeout)")
+                    }
+                    defer { group.cancelAll() }
+                    try await group.next()
+                }
+            } catch {
+                span.recordError(error)
+                span.setStatus(SpanStatus(code: .error, message: "\(error)"))
+                throw error
             }
-            defer { group.cancelAll() }
-            try await group.next()
         }
     }
 }

@@ -56,10 +56,37 @@ struct MaterialsMain {
         }
 
         let logLevel = try cfg.logging.logLevel()
-        let logSink = try ForgeLogging.bootstrap(logDir: cfg.logging.logDir, level: logLevel)
+        let logSink: DailyFileSink? = try cfg.logging.logDir.map {
+            try DailyFileSink(dir: $0, prefix: "materials")
+        }
         defer { logSink?.close() }
+
+        let otelBootstrap = try OTelBootstrap.bootstrapIfEnabled(
+            config: cfg.observability,
+            logLevel: logLevel,
+            diagnosticFileSink: logSink
+        )
+        ForgeLogging.bootstrap(
+            fileSink: logSink,
+            level: logLevel,
+            additionalHandlerFactory: otelBootstrap?.logHandlerFactory
+        )
+
         let logger = Logger(label: "materials.main")
         logger.info("configuration loaded", metadata: ["config": "\(cfg)"])
+        if otelBootstrap != nil {
+            logger.info(
+                "opentelemetry tracing and logging enabled",
+                metadata: [
+                    "service_name": "\(cfg.observability.serviceName)",
+                    "traces_endpoint": "\(OTelBootstrap.tracesEndpointURL(from: cfg.observability.otlpEndpoint))",
+                    "logs_endpoint": "\(OTelBootstrap.logsEndpointURL(from: cfg.observability.otlpEndpoint))",
+                    "sampler": "\(cfg.observability.sampler)",
+                ]
+            )
+        } else {
+            logger.info("opentelemetry disabled (no-op tracer active, local JSONL logging only)")
+        }
 
         let pgConfig = try PostgresConfigParser.parse(
             databaseURL: cfg.database.url,
@@ -140,8 +167,13 @@ struct MaterialsMain {
                 interval: ConfigDuration.toSwiftDuration(cfg.materials.reservationSweepInterval)
             )
 
+            var services: [any Service] = [httpApp, grpcServer, outboxRelay, sweeper]
+            if let otelBootstrap {
+                services.append(contentsOf: otelBootstrap.services)
+            }
+
             let serviceGroup = ServiceGroup(
-                services: [httpApp, grpcServer, outboxRelay, sweeper],
+                services: services,
                 gracefulShutdownSignals: [.sigterm, .sigint],
                 logger: logger
             )

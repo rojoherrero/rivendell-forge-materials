@@ -150,6 +150,17 @@ public enum PostgresMigrations {
                 """,
             ]
         ),
+        (
+            version: 2,
+            name: "0002_outbox_trace_context",
+            sql: [
+                """
+                ALTER TABLE outbox_events
+                    ADD COLUMN IF NOT EXISTS traceparent TEXT NOT NULL DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS tracestate  TEXT NOT NULL DEFAULT ''
+                """,
+            ]
+        ),
     ]
 
     public static func run(client: PostgresClient, logger: Logger) async throws {

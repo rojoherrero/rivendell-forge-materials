@@ -48,6 +48,10 @@ struct ConfigEnvTests {
             "RESERVATION_DEFAULT_TTL": "30m",
             "LOG_DIR": "/env/logs",
             "LOG_LEVEL": "debug",
+            "OTEL_SERVICE_NAME": "materials-env-svc",
+            "OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.env:4318",
+            "OTEL_TRACES_SAMPLER": "parentbased_traceidratio",
+            "OTEL_TRACES_SAMPLER_ARG": "0.25",
         ]
 
         let cfg = try Config.load(options: ConfigTestFixtures.makeOptions(env: env, files: files))
@@ -78,6 +82,10 @@ struct ConfigEnvTests {
         #expect(cfg.materials.reservationDefaultTTL == 1800)
         #expect(cfg.logging.logDir == "/env/logs")
         #expect(try cfg.logging.logLevel() == .debug)
+        #expect(cfg.observability.serviceName == "materials-env-svc")
+        #expect(cfg.observability.otlpEndpoint == "https://otel.env:4318")
+        #expect(cfg.observability.sampler == "parentbased_traceidratio")
+        #expect(cfg.observability.samplerArg == 0.25)
     }
 
     @Test func explicitDatabaseURLWinsAndPreservesMaxConnections() throws {
@@ -115,6 +123,8 @@ struct ConfigEnvTests {
             ["SEED_DEFAULT_MATERIALS": "maybe", "DATABASE_PASSWORD": "s"],
             ["RESERVATION_SWEEP_INTERVAL": "bad", "DATABASE_PASSWORD": "s"],
             ["RESERVATION_DEFAULT_TTL": "-1m", "DATABASE_PASSWORD": "s"],
+            ["OTEL_TRACES_SAMPLER_ARG": "not-a-float", "DATABASE_PASSWORD": "s"],
+            ["OTEL_TRACES_SAMPLER_ARG": "nan", "DATABASE_PASSWORD": "s"],
             ["DATABASE_PASSWORD_FILE": "/secrets/missing"],
             ["DATABASE_PASSWORD_FILE": "/secrets/empty"],
         ]

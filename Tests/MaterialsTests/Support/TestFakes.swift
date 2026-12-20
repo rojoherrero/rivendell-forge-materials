@@ -62,6 +62,7 @@ final class FakeRawPublisher: RawEventPublisher, @unchecked Sendable {
         let subject: String
         let eventID: UUID
         let correlationID: String
+        let traceHeaders: [String: String]
         let payload: Data
     }
 
@@ -85,17 +86,20 @@ final class FakeRawPublisher: RawEventPublisher, @unchecked Sendable {
         subject: String,
         eventID: UUID,
         correlationID: String,
+        traceHeaders: [(String, String)],
         payload: Data
     ) async throws {
         try lock.withLock {
             if let err = errorToThrow, failSubjects.isEmpty || failSubjects.contains(subject) {
                 throw err
             }
+            let headersMap = Dictionary(traceHeaders, uniquingKeysWith: { _, new in new })
             messages.append(
                 PublishedMessage(
                     subject: subject,
                     eventID: eventID,
                     correlationID: correlationID,
+                    traceHeaders: headersMap,
                     payload: payload
                 )
             )

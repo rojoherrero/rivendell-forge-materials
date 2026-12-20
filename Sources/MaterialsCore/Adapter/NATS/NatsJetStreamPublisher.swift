@@ -7,8 +7,26 @@ public protocol RawEventPublisher: Sendable {
         subject: String,
         eventID: UUID,
         correlationID: String,
+        traceHeaders: [(String, String)],
         payload: Data
     ) async throws
+}
+
+public extension RawEventPublisher {
+    func publishRaw(
+        subject: String,
+        eventID: UUID,
+        correlationID: String,
+        payload: Data
+    ) async throws {
+        try await publishRaw(
+            subject: subject,
+            eventID: eventID,
+            correlationID: correlationID,
+            traceHeaders: [],
+            payload: payload
+        )
+    }
 }
 
 /// Zero-C-dependency SwiftNIO NATS JetStream producer speaking the standard NATS 2.x
@@ -69,6 +87,7 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
         subject: String,
         eventID: UUID,
         correlationID: String,
+        traceHeaders: [(String, String)],
         payload: Data
     ) async throws {
         var headers: [(String, String)] = [
@@ -77,6 +96,13 @@ public actor NatsJetStreamPublisher: RawEventPublisher {
         ]
         if !correlationID.isEmpty {
             headers.append(("X-Correlation-Id", correlationID))
+        }
+        for (rawKey, rawValue) in traceHeaders {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !key.isEmpty && !value.isEmpty {
+                headers.append((key, value))
+            }
         }
 
         let ackData = try await sendRequest(subject: subject, headers: headers, payload: payload)

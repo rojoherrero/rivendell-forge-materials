@@ -119,7 +119,13 @@ struct OutboxRelayTests {
 
     @Test func relaySchedulesRetryOnPublishTimeout() async throws {
         struct SlowPublisher: RawEventPublisher {
-            func publishRaw(subject: String, eventID: UUID, correlationID: String, payload: Data) async throws {
+            func publishRaw(
+                subject: String,
+                eventID: UUID,
+                correlationID: String,
+                traceHeaders: [(String, String)],
+                payload: Data
+            ) async throws {
                 try await Task.sleep(for: .seconds(2))
             }
         }

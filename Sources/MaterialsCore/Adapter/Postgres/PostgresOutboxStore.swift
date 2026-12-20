@@ -10,6 +10,8 @@ public struct OutboxRecord: Sendable, Equatable {
     public let correlationID: String
     public let payload: Data
     public let attempts: Int32
+    public let traceparent: String
+    public let tracestate: String
 
     public init(
         id: Int64,
@@ -17,7 +19,9 @@ public struct OutboxRecord: Sendable, Equatable {
         subject: String,
         correlationID: String,
         payload: Data,
-        attempts: Int32
+        attempts: Int32,
+        traceparent: String = "",
+        tracestate: String = ""
     ) {
         self.id = id
         self.eventID = eventID
@@ -25,6 +29,8 @@ public struct OutboxRecord: Sendable, Equatable {
         self.correlationID = correlationID
         self.payload = payload
         self.attempts = attempts
+        self.traceparent = traceparent
+        self.tracestate = tracestate
     }
 }
 
@@ -59,7 +65,7 @@ public struct PostgresOutboxStore: OutboxBatchStore {
         try await client.withTransaction(logger: logger) { conn in
             let rows = try await conn.query(
                 """
-                SELECT id, event_id, subject, correlation_id, payload, attempts
+                SELECT id, event_id, subject, correlation_id, payload, attempts, traceparent, tracestate
                 FROM outbox_events
                 WHERE published_at IS NULL
                   AND next_attempt_at <= \(now)
@@ -71,8 +77,8 @@ public struct PostgresOutboxStore: OutboxBatchStore {
             )
 
             var records: [OutboxRecord] = []
-            for try await (id, eventID, subject, corr, payloadBuf, attempts)
-                in rows.decode((Int64, UUID, String, String, ByteBuffer, Int32).self, context: .default)
+            for try await (id, eventID, subject, corr, payloadBuf, attempts, traceparent, tracestate)
+                in rows.decode((Int64, UUID, String, String, ByteBuffer, Int32, String, String).self, context: .default)
             {
                 records.append(
                     OutboxRecord(
@@ -81,7 +87,9 @@ public struct PostgresOutboxStore: OutboxBatchStore {
                         subject: subject,
                         correlationID: corr,
                         payload: Data(buffer: payloadBuf),
-                        attempts: attempts
+                        attempts: attempts,
+                        traceparent: traceparent,
+                        tracestate: tracestate
                     )
                 )
             }

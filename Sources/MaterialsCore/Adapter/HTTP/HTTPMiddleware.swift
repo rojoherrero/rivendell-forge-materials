@@ -28,10 +28,15 @@ public struct RequestIDAndLogMiddleware: RouterMiddleware {
     ) async throws -> Response {
         let start = Date()
         var ctx = context
-        let incoming = request.headers[HTTPField.Name("x-request-id")!]?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let reqID = (incoming?.isEmpty == false) ? incoming! : UUID().uuidString.lowercased()
-        ctx.requestID = reqID
+        let reqID: String
+        if !ctx.requestID.isEmpty {
+            reqID = ctx.requestID
+        } else {
+            let incoming = request.headers[HTTPField.Name("x-request-id")!]?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            reqID = (incoming?.isEmpty == false) ? incoming! : UUID().uuidString.lowercased()
+            ctx.requestID = reqID
+        }
 
         var response: Response
         do {

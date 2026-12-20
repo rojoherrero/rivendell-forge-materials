@@ -66,3 +66,30 @@ Chronological record of completed slices, refactors, verification results, and m
 - **Line coverage (`make coverage`):** **83.58%** whole-repo lines (up from 81.23%; regions 86.83%, functions 88.67%; `Config/{ConfigEnv,ConfigSchema}` 100%, `Config/{ConfigLoader,ConfigDuration,ConfigValidator}` 96.6–97.2%, `ConfigYAML` 94.4%).
 - **Integration tests (Vault-free):** `make test-integration` passed (`materialsIntegrationPostgresNatsHTTPAndGRPC` in `0.373s`) against ephemeral `infra/compose.test.yml`.
 - **Container & Slice 5.5 Full-Stack Verification:** Built `localhost/rivendell-forge-materials:local`; verified full `infra/up.sh --reset` stack (`openbao` → `openbao-init` → `postgres` + `nats` → `identity` + `smiths` + `materials` + `web` + `gateway`), `--healthcheck`, redacted logs, 6 seeded default materials via `:8080/v1/materials`, `0400` `secrets_materials`-only mount isolation, and pre-restart Ed25519 access token staying valid across all 3 services after `infra/up.sh --no-build` restart.
+
+---
+
+## 2026-12-20 — Slice 6.4: OpenTelemetry Distributed Tracing & OTLP Structured Logs
+
+### Summary of Changes
+- **Dependencies & Configuration (`Package.swift`, `config/default.yaml`, `Sources/MaterialsCore/Config/`):**
+  - Added `swift-distributed-tracing` (`1.8.0`) and `swift-otel` (`1.6.1`, OTLP/HTTP + Protobuf, zero `grpc-swift` v1 conflict with `grpc-swift-2` `2.4.4`).
+  - Added `observability:` block (`service_name: rivendell-forge-materials`, `otlp_endpoint: ""`, `sampler: parentbased_always_on`, `sampler_arg: 1.0`) across `config/default.yaml`, `ConfigSchema.swift`, `ConfigYAML.swift` (strict key allowlist), `ConfigEnv.swift` (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`), `ConfigValidator.swift`, and `Config*Tests.swift`.
+- **Observability & Log Correlation (`Sources/MaterialsCore/Observability/`, `Logging/`):**
+  - Added `TracePropagation.swift` (W3C `traceparent`/`tracestate` carriers for Hummingbird `HTTPFields`, `grpc-swift-2` `Metadata`, `AsyncHTTPClient`, Outbox rows, and NATS `HPUB` headers + validated active `(traceID, spanID)` extractor).
+  - Added `OTelBootstrap.swift` (silent no-op when `otlp_endpoint == ""`; constructs both `OTel.makeTracingBackend` and `OTel.makeLoggingBackend` *before* `InstrumentationSystem.bootstrap` so exporter `AsyncHTTPClient` instances snapshot `NoOpTracer` instead of self-tracing `/v1/traces` and `/v1/logs`, uses standalone `JSONDailyLogHandler` for `diagnosticLogger`, and registers both services in `ServiceGroup` for graceful flush).
+  - Updated `DailyJSONLogHandler.swift` to emit top-level `trace_id`/`span_id` on active spans and multiplex OTLP log export via `MultiplexLogHandler` when enabled.
+- **Adapter Instrumentation & Wiring (Zero OTel/Tracing Imports in `Domain/` or `App/`):**
+  - `Adapter/HTTP/{HTTPTracingMiddleware.swift,HTTPMiddleware.swift,MaterialsRoutes.swift}`: Hummingbird 2 middleware extracting W3C headers, excluding `/healthz` & `/readyz`, recording HTTP attributes + `forge.request_id` + `5xx`/error status.
+  - `Adapter/GRPC/{GRPCTracingInterceptor.swift,MaterialsGRPCService.swift}`: `grpc-swift-2` `:9093` `ServerInterceptor` extracting W3C metadata and starting `SERVER` spans (`forge.materials.v1.MaterialsService/<Method>`, ready for Slice 7 `commissions`).
+  - `Adapter/JWKS/JwksTokenVerifier.swift`: Outbound JWKS `.client` span + W3C header injection.
+  - `Adapter/Postgres/{Migrations.swift,PostgresUnitOfWork.swift,PostgresOutboxStore.swift,OutboxRelay.swift}` & `Adapter/NATS/NatsJetStreamPublisher.swift`: Migration `0002_outbox_trace_context`, enqueue trace capture, relay `PRODUCER` spans (`<subject> publish`), and pure SwiftNIO NATS `HPUB` lowercase `traceparent`/`tracestate` header injection alongside `Nats-Msg-Id`.
+  - `Sources/MaterialsApp/main.swift`: Wired `OTelBootstrap.bootstrapIfEnabled`, `ForgeLogging.bootstrap`, and `ServiceGroup` lifecycle registration.
+  - Added `Tests/MaterialsTests/{Support/TestTracer.swift,ObservabilityTests.swift}` and updated `OutboxRelayTests.swift` / `TestFakes.swift`.
+
+### Metrics & Verification
+- **Build & unit tests:** `make build` clean (0 warnings); `make test` **51/51** tests in 13 suites green.
+- **Line coverage (`make coverage`):** **84.81%** whole-repo lines (up from 83.58%; 87.34% regions, 89.26% functions).
+- **Max modified/new non-test file:** **268 LOC** (≤ 350 LOC; zero OTel/Tracing imports in `Domain/` or `App/`).
+- **Integration (Vault-free & LGTM-free):** `make test-integration` passed (`materialsIntegrationPostgresNatsHTTPAndGRPC` in `0.431s`, migrations `0001` & `0002` applied) against ephemeral `infra/compose.test.yml`.
+- **Full-stack E2E (`infra/up.sh --observability` & default no-op):** Verified unified 4-span Tempo trace (`rivendell-forge-gateway` → `rivendell-forge-materials` `POST /v1/materials` + `forge.materials.v1.created publish` + `forge.materials.v1.low_stock_detected publish`) with zero self-tracing spans, correlated Loki OTLP logs, matching `trace_id`/`span_id` in `infra/logs/materials-2026-12-20.log`, `lgtm_data` persistence across restarts, and zero OTLP errors in default no-op mode.

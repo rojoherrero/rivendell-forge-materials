@@ -98,6 +98,11 @@ struct ConfigLoaderTests {
         #expect(cfg.materials.reservationDefaultTTL == 0)
         #expect(cfg.logging.logDir == "/var/log/forge")
         #expect(cfg.logging.level == "info")
+        #expect(cfg.observability.serviceName == "rivendell-forge-materials")
+        #expect(cfg.observability.otlpEndpoint == "")
+        #expect(!cfg.observability.isEnabled)
+        #expect(cfg.observability.sampler == "parentbased_always_on")
+        #expect(cfg.observability.samplerArg == 1.0)
     }
 
     @Test func overlayAppliesAllSections() throws {
@@ -136,6 +141,11 @@ struct ConfigLoaderTests {
             logging:
               dir: /tmp/ov-logs
               level: warn
+            observability:
+              service_name: materials-overlay
+              otlp_endpoint: http://jaeger.local:4318
+              sampler: traceidratio
+              sampler_arg: 0.5
             """
         let files: [String: String] = [
             "/etc/forge/default.yaml": try ConfigTestFixtures.repoDefaultYAML(),
@@ -156,6 +166,11 @@ struct ConfigLoaderTests {
         #expect(cfg.auth.jwtLeeway == 15)
         #expect(cfg.materials.reservationDefaultTTL == 900)
         #expect(cfg.logging.level == "warn")
+        #expect(cfg.observability.serviceName == "materials-overlay")
+        #expect(cfg.observability.otlpEndpoint == "http://jaeger.local:4318")
+        #expect(cfg.observability.isEnabled)
+        #expect(cfg.observability.sampler == "traceidratio")
+        #expect(cfg.observability.samplerArg == 0.5)
     }
 
     @Test func strictDiskLookupAndYAMLDecodingErrors() throws {
@@ -182,6 +197,7 @@ struct ConfigLoaderTests {
             "/etc/forge/default.yaml": try ConfigTestFixtures.repoDefaultYAML(),
             "/etc/forge/typo-top.yaml": "servr:\n  port: 8083\n",
             "/etc/forge/typo-nested.yaml": "server:\n  prot: 8083\n",
+            "/etc/forge/typo-otel.yaml": "observability:\n  unknown_key: true\n",
             "/etc/forge/secret-in-yaml.yaml": "database:\n  password: leaked\n",
             "/etc/forge/not-mapping.yaml": "- just\n- a-list\n",
             "/etc/forge/bad-section.yaml": "server: 8083\n",
@@ -193,6 +209,7 @@ struct ConfigLoaderTests {
         for overlay in [
             "/etc/forge/typo-top.yaml",
             "/etc/forge/typo-nested.yaml",
+            "/etc/forge/typo-otel.yaml",
             "/etc/forge/secret-in-yaml.yaml",
             "/etc/forge/not-mapping.yaml",
             "/etc/forge/bad-section.yaml",

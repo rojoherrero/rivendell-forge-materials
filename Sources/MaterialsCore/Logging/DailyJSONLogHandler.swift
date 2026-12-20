@@ -80,12 +80,19 @@ public struct JSONDailyLogHandler: LogHandler, Sendable {
 
     private let label: String
     private let fileSink: DailyFileSink?
+    private let traceIDsProvider: @Sendable () -> (traceID: String, spanID: String)?
     private static let stdoutLock = NSLock()
 
-    public init(label: String, fileSink: DailyFileSink?, level: Logger.Level = .info) {
+    public init(
+        label: String,
+        fileSink: DailyFileSink?,
+        level: Logger.Level = .info,
+        traceIDsProvider: @escaping @Sendable () -> (traceID: String, spanID: String)? = TracePropagation.currentTraceAndSpanIDs
+    ) {
         self.label = label
         self.fileSink = fileSink
         self.logLevel = level
+        self.traceIDsProvider = traceIDsProvider
     }
 
     public subscript(metadataKey key: String) -> Logger.Metadata.Value? {
@@ -107,6 +114,11 @@ public struct JSONDailyLogHandler: LogHandler, Sendable {
             record[k] = v.description
         }
 
+        if let ids = traceIDsProvider() {
+            record["trace_id"] = ids.traceID
+            record["span_id"] = ids.spanID
+        }
+
         guard var data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) else {
             return
         }
@@ -120,12 +132,42 @@ public struct JSONDailyLogHandler: LogHandler, Sendable {
 }
 
 public enum ForgeLogging {
-    public static func bootstrap(logDir: String?, level: Logger.Level = .info) throws -> DailyFileSink? {
-        let sink: DailyFileSink? = try logDir.map { try DailyFileSink(dir: $0, prefix: "materials") }
-        LoggingSystem.bootstrap { label in
-            JSONDailyLogHandler(label: label, fileSink: sink, level: level)
+    public static func makeHandler(
+        label: String,
+        fileSink: DailyFileSink?,
+        level: Logger.Level = .info,
+        additionalHandlerFactory: (@Sendable (String) -> any LogHandler)? = nil
+    ) -> any LogHandler {
+        let daily = JSONDailyLogHandler(label: label, fileSink: fileSink, level: level)
+        if let additionalHandlerFactory {
+            return MultiplexLogHandler([daily, additionalHandlerFactory(label)])
         }
+        return daily
+    }
+
+    public static func bootstrap(
+        logDir: String?,
+        level: Logger.Level = .info,
+        additionalHandlerFactory: (@Sendable (String) -> any LogHandler)? = nil
+    ) throws -> DailyFileSink? {
+        let sink: DailyFileSink? = try logDir.map { try DailyFileSink(dir: $0, prefix: "materials") }
+        bootstrap(fileSink: sink, level: level, additionalHandlerFactory: additionalHandlerFactory)
         return sink
+    }
+
+    public static func bootstrap(
+        fileSink: DailyFileSink?,
+        level: Logger.Level = .info,
+        additionalHandlerFactory: (@Sendable (String) -> any LogHandler)? = nil
+    ) {
+        LoggingSystem.bootstrap { label in
+            makeHandler(
+                label: label,
+                fileSink: fileSink,
+                level: level,
+                additionalHandlerFactory: additionalHandlerFactory
+            )
+        }
     }
 }
 

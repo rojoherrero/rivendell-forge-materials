@@ -22,6 +22,11 @@ enum ConfigEnv {
         if let v = nonEmpty(getenv, "LOG_DIR") { cfg.logging.dir = v }
         if let v = nonEmpty(getenv, "LOG_LEVEL") { cfg.logging.level = v }
 
+        if let v = nonEmpty(getenv, "OTEL_SERVICE_NAME") { cfg.observability.serviceName = v }
+        if let v = nonEmpty(getenv, "OTEL_EXPORTER_OTLP_ENDPOINT") { cfg.observability.otlpEndpoint = v }
+        if let v = nonEmpty(getenv, "OTEL_TRACES_SAMPLER") { cfg.observability.sampler = v }
+        try overrideDouble(getenv, key: "OTEL_TRACES_SAMPLER_ARG", dst: &cfg.observability.samplerArg)
+
         try overrideInt(getenv, key: "PORT", dst: &cfg.server.port)
         try overrideInt(getenv, key: "GRPC_PORT", dst: &cfg.server.grpcPort)
         try overrideInt(getenv, key: "DATABASE_PORT", dst: &cfg.database.port)
@@ -64,6 +69,18 @@ enum ConfigEnv {
         guard let raw = getenv(key) else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func overrideDouble(
+        _ getenv: @Sendable (String) -> String?,
+        key: String,
+        dst: inout Double
+    ) throws {
+        guard let raw = nonEmpty(getenv, key) else { return }
+        guard let parsed = Double(raw), parsed.isFinite else {
+            throw ConfigError.invalidValue("invalid \(key) '\(raw)': expected finite number")
+        }
+        dst = parsed
     }
 
     private static func overrideDuration(

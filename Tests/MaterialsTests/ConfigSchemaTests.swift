@@ -55,7 +55,11 @@ struct ConfigSchemaTests {
         let combined = "\(cfg.description)\n\(cfg.debugDescription)\n\(cfg.database.description)\n\(cfg.database.debugDescription)"
         #expect(!combined.contains("super-secret-materials-pass"))
         #expect(cfg.description.contains("[REDACTED]"))
+        #expect(cfg.description.contains("otel=rivendell-forge-materials(endpoint=disabled,sampler=parentbased_always_on"))
         #expect(cfg.database.description.contains("[REDACTED]"))
+
+        cfg.observability.otlpEndpoint = "http://jaeger:4318"
+        #expect(cfg.description.contains("endpoint=http://jaeger:4318"))
 
         cfg.database.url = ""
         #expect(!cfg.database.description.contains("[REDACTED]"))

@@ -11,6 +11,7 @@ public enum MaterialsHTTP {
     ) -> Router<MaterialsRequestContext> {
         let router = Router(context: MaterialsRequestContext.self)
         router.addMiddleware {
+            HTTPTracingMiddleware()
             RequestIDAndLogMiddleware(logger: logger)
         }
 

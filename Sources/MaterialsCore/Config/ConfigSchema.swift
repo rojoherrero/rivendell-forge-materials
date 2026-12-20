@@ -32,6 +32,7 @@ public struct Config: Sendable, CustomStringConvertible, CustomDebugStringConver
     public var auth: AuthConfig
     public var materials: MaterialsConfig
     public var logging: LoggingConfig
+    public var observability: ObservabilityConfig
 
     public init(
         server: ServerConfig,
@@ -40,7 +41,8 @@ public struct Config: Sendable, CustomStringConvertible, CustomDebugStringConver
         outbox: OutboxConfig,
         auth: AuthConfig,
         materials: MaterialsConfig,
-        logging: LoggingConfig
+        logging: LoggingConfig,
+        observability: ObservabilityConfig = .default
     ) {
         self.server = server
         self.database = database
@@ -49,10 +51,12 @@ public struct Config: Sendable, CustomStringConvertible, CustomDebugStringConver
         self.auth = auth
         self.materials = materials
         self.logging = logging
+        self.observability = observability
     }
 
     public var description: String {
-        "Config{server.port=\(server.port) grpc=\(server.grpcPort) db=\(database.host):\(database.port)/\(database.name)?sslmode=\(database.sslMode)(max_conns=\(database.maxConnections),url=\(Self.redactIfSet(database.url))) nats=\(nats.url)(\(nats.streamName)) auth.jwks=\(auth.jwksURL) materials.seed=\(materials.seedDefaultMaterials) sweep=\(materials.reservationSweepInterval)s default_ttl=\(materials.reservationDefaultTTL)s log=\(logging.level)(\(logging.dir))}"
+        let otelEndpoint = observability.isEnabled ? observability.otlpEndpoint : "disabled"
+        return "Config{server.port=\(server.port) grpc=\(server.grpcPort) db=\(database.host):\(database.port)/\(database.name)?sslmode=\(database.sslMode)(max_conns=\(database.maxConnections),url=\(Self.redactIfSet(database.url))) nats=\(nats.url)(\(nats.streamName)) auth.jwks=\(auth.jwksURL) materials.seed=\(materials.seedDefaultMaterials) sweep=\(materials.reservationSweepInterval)s default_ttl=\(materials.reservationDefaultTTL)s log=\(logging.level)(\(logging.dir)) otel=\(observability.serviceName)(endpoint=\(otelEndpoint),sampler=\(observability.sampler),arg=\(observability.samplerArg))}"
     }
 
     public var debugDescription: String { description }
@@ -140,5 +144,35 @@ public struct LoggingConfig: Sendable, Equatable {
                 "invalid logging.level '\(level)' (expected debug, info, warn, or error)"
             )
         }
+    }
+}
+
+public struct ObservabilityConfig: Sendable, Equatable {
+    public static let `default` = ObservabilityConfig(
+        serviceName: "rivendell-forge-materials",
+        otlpEndpoint: "",
+        sampler: "parentbased_always_on",
+        samplerArg: 1.0
+    )
+
+    public var serviceName: String
+    public var otlpEndpoint: String
+    public var sampler: String
+    public var samplerArg: Double
+
+    public init(
+        serviceName: String,
+        otlpEndpoint: String,
+        sampler: String,
+        samplerArg: Double
+    ) {
+        self.serviceName = serviceName
+        self.otlpEndpoint = otlpEndpoint
+        self.sampler = sampler
+        self.samplerArg = samplerArg
+    }
+
+    public var isEnabled: Bool {
+        !otlpEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

@@ -44,6 +44,13 @@ struct ConfigValidationTests {
             // Materials & Logging
             ("zero reservation_sweep_interval", "", ["RESERVATION_SWEEP_INTERVAL": "0s", "DATABASE_PASSWORD": "s"]),
             ("invalid logging.level", "", ["LOG_LEVEL": "verbose", "DATABASE_PASSWORD": "s"]),
+            // Observability
+            ("empty observability.service_name", "observability:\n  service_name: \"  \"\n", ["DATABASE_PASSWORD": "s"]),
+            ("invalid otlp_endpoint scheme", "", ["OTEL_EXPORTER_OTLP_ENDPOINT": "grpc://jaeger:4317", "DATABASE_PASSWORD": "s"]),
+            ("invalid otlp_endpoint missing host", "", ["OTEL_EXPORTER_OTLP_ENDPOINT": "http://", "DATABASE_PASSWORD": "s"]),
+            ("invalid observability.sampler", "", ["OTEL_TRACES_SAMPLER": "jaeger_remote", "DATABASE_PASSWORD": "s"]),
+            ("negative sampler_arg", "", ["OTEL_TRACES_SAMPLER_ARG": "-0.1", "DATABASE_PASSWORD": "s"]),
+            ("sampler_arg > 1.0", "", ["OTEL_TRACES_SAMPLER_ARG": "1.5", "DATABASE_PASSWORD": "s"]),
         ]
 
         for tc in cases {

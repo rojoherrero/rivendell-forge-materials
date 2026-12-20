@@ -10,6 +10,15 @@ enum ConfigValidator {
         "verify-full",
     ]
 
+    static let validOTelSamplers: Set<String> = [
+        "always_on",
+        "always_off",
+        "traceidratio",
+        "parentbased_always_on",
+        "parentbased_always_off",
+        "parentbased_traceidratio",
+    ]
+
     private static let rfc3986Unreserved = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
@@ -22,6 +31,7 @@ enum ConfigValidator {
         try validateAuth(cfg.auth)
         try validateMaterials(cfg.materials)
         _ = try cfg.logging.logLevel()
+        try validateObservability(&cfg.observability)
     }
 
     static func validatePort(_ name: String, _ port: Int) throws {
@@ -172,6 +182,37 @@ enum ConfigValidator {
         guard m.reservationDefaultTTL >= 0 else {
             throw ConfigError.invalidValue(
                 "materials.reservation_default_ttl must be >= 0, got \(m.reservationDefaultTTL)s"
+            )
+        }
+    }
+
+    private static func validateObservability(_ obs: inout ObservabilityConfig) throws {
+        obs.serviceName = obs.serviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        try validateNonEmpty("observability.service_name", obs.serviceName)
+
+        obs.otlpEndpoint = obs.otlpEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !obs.otlpEndpoint.isEmpty {
+            guard let parsed = URLComponents(string: obs.otlpEndpoint),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = parsed.host, !host.isEmpty
+            else {
+                throw ConfigError.invalidValue(
+                    "observability.otlp_endpoint must be a valid http:// or https:// URI"
+                )
+            }
+        }
+
+        obs.sampler = obs.sampler.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard validOTelSamplers.contains(obs.sampler) else {
+            throw ConfigError.invalidValue(
+                "invalid observability.sampler '\(obs.sampler)' (expected one of: \(validOTelSamplers.sorted().joined(separator: ", ")))"
+            )
+        }
+
+        guard obs.samplerArg.isFinite, (0.0...1.0).contains(obs.samplerArg) else {
+            throw ConfigError.invalidValue(
+                "observability.sampler_arg must be between 0.0 and 1.0, got \(obs.samplerArg)"
             )
         }
     }

@@ -22,6 +22,7 @@ enum ConfigYAML {
             "reservation_default_ttl",
         ],
         "logging": ["dir", "level"],
+        "observability": ["service_name", "otlp_endpoint", "sampler", "sampler_arg"],
     ]
 
     static func decodeBase(source: String, raw: String) throws -> Config {
@@ -129,6 +130,7 @@ private struct RawConfig: Decodable {
     let auth: RawAuth
     let materials: RawMaterials
     let logging: RawLogging
+    let observability: RawObservability
 
     func toConfig(source: String) throws -> Config {
         Config(
@@ -165,7 +167,13 @@ private struct RawConfig: Decodable {
                 reservationSweepInterval: try parseYAMLDuration(materials.reservation_sweep_interval, field: "materials.reservation_sweep_interval", source: source),
                 reservationDefaultTTL: try parseYAMLDuration(materials.reservation_default_ttl, field: "materials.reservation_default_ttl", source: source)
             ),
-            logging: LoggingConfig(dir: logging.dir, level: logging.level)
+            logging: LoggingConfig(dir: logging.dir, level: logging.level),
+            observability: ObservabilityConfig(
+                serviceName: observability.service_name,
+                otlpEndpoint: observability.otlp_endpoint,
+                sampler: observability.sampler,
+                samplerArg: observability.sampler_arg
+            )
         )
     }
 }
@@ -177,6 +185,7 @@ private struct RawOutbox: Decodable { let poll_interval: String; let batch_size:
 private struct RawAuth: Decodable { let jwks_url: String; let issuer: String; let audience: String; let jwks_cache_ttl: String; let jwks_min_refresh_interval: String; let jwks_http_timeout: String; let jwt_leeway: String }
 private struct RawMaterials: Decodable { let seed_default_materials: Bool; let reservation_sweep_interval: String; let reservation_default_ttl: String }
 private struct RawLogging: Decodable { let dir: String; let level: String }
+private struct RawObservability: Decodable { let service_name: String; let otlp_endpoint: String; let sampler: String; let sampler_arg: Double }
 
 private struct RawPartialConfig: Decodable {
     let server: PartialServer?
@@ -186,6 +195,7 @@ private struct RawPartialConfig: Decodable {
     let auth: PartialAuth?
     let materials: PartialMaterials?
     let logging: PartialLogging?
+    let observability: PartialObservability?
 
     func apply(to cfg: inout Config, source: String) throws {
         if let s = server {
@@ -229,6 +239,12 @@ private struct RawPartialConfig: Decodable {
             if let v = l.dir { cfg.logging.dir = v }
             if let v = l.level { cfg.logging.level = v }
         }
+        if let obs = observability {
+            if let v = obs.service_name { cfg.observability.serviceName = v }
+            if let v = obs.otlp_endpoint { cfg.observability.otlpEndpoint = v }
+            if let v = obs.sampler { cfg.observability.sampler = v }
+            if let v = obs.sampler_arg { cfg.observability.samplerArg = v }
+        }
     }
 }
 
@@ -239,6 +255,7 @@ private struct PartialOutbox: Decodable { let poll_interval: String?; let batch_
 private struct PartialAuth: Decodable { let jwks_url: String?; let issuer: String?; let audience: String?; let jwks_cache_ttl: String?; let jwks_min_refresh_interval: String?; let jwks_http_timeout: String?; let jwt_leeway: String? }
 private struct PartialMaterials: Decodable { let seed_default_materials: Bool?; let reservation_sweep_interval: String?; let reservation_default_ttl: String? }
 private struct PartialLogging: Decodable { let dir: String?; let level: String? }
+private struct PartialObservability: Decodable { let service_name: String?; let otlp_endpoint: String?; let sampler: String?; let sampler_arg: Double? }
 
 private func parseYAMLDuration(_ raw: String, field: String, source: String) throws -> TimeInterval {
     do {

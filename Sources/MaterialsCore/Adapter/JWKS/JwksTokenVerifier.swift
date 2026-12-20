@@ -3,6 +3,7 @@ import Crypto
 import Foundation
 import Logging
 import NIOCore
+import Tracing
 
 /// Stateless Ed25519 (EdDSA / OKP) JWT verifier backed by cached JWKS from `identity`.
 public actor JwksTokenVerifier: TokenVerifier {
@@ -43,14 +44,22 @@ public actor JwksTokenVerifier: TokenVerifier {
         self.clock = clock
         let timeoutMs = max(1, Int64((httpTimeout * 1_000.0).rounded()))
         self.fetchJWKS = fetchJWKS ?? { url in
-            var request = HTTPClientRequest(url: url)
-            request.method = .GET
-            let response = try await httpClient.execute(request, timeout: .milliseconds(timeoutMs))
-            guard response.status == .ok else {
-                throw DomainError.unavailable("jwks endpoint returned HTTP \(response.status.code)")
+            try await withSpan("HTTP GET", ofKind: .client) { span in
+                span.attributes["http.request.method"] = "GET"
+                span.attributes["url.full"] = url
+                var request = HTTPClientRequest(url: url)
+                request.method = .GET
+                TracePropagation.injectCurrentContext(into: &request)
+                let response = try await httpClient.execute(request, timeout: .milliseconds(timeoutMs))
+                span.attributes["http.response.status_code"] = Int(response.status.code)
+                guard response.status == .ok else {
+                    let err = DomainError.unavailable("jwks endpoint returned HTTP \(response.status.code)")
+                    span.setStatus(SpanStatus(code: .error, message: err.description))
+                    throw err
+                }
+                let body = try await response.body.collect(upTo: 1024 * 1024)
+                return Data(buffer: body)
             }
-            let body = try await response.body.collect(upTo: 1024 * 1024)
-            return Data(buffer: body)
         }
         self.logger = logger
     }

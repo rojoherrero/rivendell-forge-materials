@@ -180,7 +180,8 @@ public struct MaterialsGRPCServerService: Service, Sendable {
                 address: .ipv4(host: host, port: port),
                 transportSecurity: .plaintext
             ),
-            services: [provider]
+            services: [provider],
+            interceptors: [GRPCTracingInterceptor()]
         )
         logger.info("grpc server listening", metadata: ["addr": "\(host):\(port)"])
         try await withGracefulShutdownHandler {

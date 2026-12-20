@@ -74,12 +74,13 @@ struct PostgresMaterialsTx: MaterialsTx {
         let payload = try MaterialEventCodec.encode(event)
         let bytes = ByteBuffer(data: payload)
         let meta = event.meta
+        let (traceparent, tracestate) = TracePropagation.currentW3CContext()
         _ = try await conn.query(
             """
             INSERT INTO outbox_events (
-                event_id, subject, correlation_id, payload, created_at, next_attempt_at
+                event_id, subject, correlation_id, payload, created_at, next_attempt_at, traceparent, tracestate
             ) VALUES (
-                \(meta.eventID), \(event.subject), \(meta.correlationID), \(bytes), \(meta.occurredAt), \(meta.occurredAt)
+                \(meta.eventID), \(event.subject), \(meta.correlationID), \(bytes), \(meta.occurredAt), \(meta.occurredAt), \(traceparent), \(tracestate)
             )
             """,
             logger: logger
