@@ -1,5 +1,7 @@
 # The Forge of Rivendell — Materials Service (`rivendell-forge-materials`)
 
+![Swift 6.3](https://img.shields.io/badge/Swift-6.3-F05138?logo=swift&logoColor=white) ![Coverage](https://img.shields.io/badge/coverage-84.8%25-brightgreen) ![Interface](https://img.shields.io/badge/interface-REST%20%C2%B7%20gRPC%20%C2%B7%20NATS%20%C2%B7%20OTel-6E56CF) ![License](https://img.shields.io/badge/license-MIT-blue)
+
 Scarce raw-material inventory ledger and atomic reservation microservice for **The Forge of Rivendell**, built with **Swift 6**, **Hummingbird 2** (REST `:8083`), **`grpc-swift-2`** (internal gRPC `:9093`), **`postgres-nio`**, a zero-C-dependency **SwiftNIO NATS 2.x** JetStream producer (via Transactional Outbox), and **`swift-crypto`** (stateless Ed25519 JWKS verification).
 
 ## Architecture

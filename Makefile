@@ -1,4 +1,5 @@
 PROTO_SRC := ../rivendell-forge-docs/proto
+BADGE_SCRIPT := ../rivendell-forge-docs/scripts/update-coverage-badge.sh
 SWIFT_IMAGE := docker.io/library/swift:6.3-noble
 COV_IGNORE_REGEX := (\.build(-coverage)?/|Tests/|/Gen/)
 TEST_INFRA := ../rivendell-forge-docs/infra/run-with-test-infra.sh
@@ -50,6 +51,7 @@ coverage:
 			echo ""; \
 			echo "Coverage reports written to coverage/index.html and coverage/lcov.info" \
 		'
+	@test -x $(BADGE_SCRIPT) && $(BADGE_SCRIPT) README.md --from-lcov coverage/lcov.info || true
 
 build-image:
 	podman build --network=host -t rivendell-forge-materials:local -f Containerfile .
