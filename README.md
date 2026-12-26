@@ -8,7 +8,7 @@ Scarce raw-material inventory ledger and atomic reservation microservice for **T
 
 ```mermaid
 flowchart LR
-    Gateway["Caddy Gateway (:8080)"] -->|"/v1/materials/*"| HTTP["Hummingbird 2 REST (:8083)"]
+    Gateway["Edge Gateway (:8080)"] -->|"/v1/materials/*"| HTTP["Hummingbird 2 REST (:8083)"]
     Caller["Internal Services (e.g. Commissions)"] -->|"gRPC (forge.materials.v1)"| GRPC["grpc-swift-2 (:9093)"]
     HTTP --> App["MaterialsService (Hexagonal App)"]
     GRPC --> App
