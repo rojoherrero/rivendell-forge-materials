@@ -1,6 +1,6 @@
 # AGENTS.md — `rivendell-forge-materials`
 
-> **Status: Swift Frozen (Maintenance-Only)** — Per [`../rivendell-forge-docs/docs/adr/0015-consolidate-backend-to-go-and-rust.md`](../rivendell-forge-docs/docs/adr/0015-consolidate-backend-to-go-and-rust.md), Swift is frozen across The Forge of Rivendell and this service is scheduled for a contract-preserving rewrite in **Rust** (Slice 12 in `../rivendell-forge-docs/dev/roadmap.md`). Limit Swift changes here to critical bug or contract fixes; do not add new Swift features or non-essential refactors.
+> **Status: Swift Frozen (Maintenance-Only)** — Per [`../rivendell-forge-docs/adr/0015-consolidate-backend-to-go-and-rust.md`](../rivendell-forge-docs/adr/0015-consolidate-backend-to-go-and-rust.md), Swift is frozen across The Forge of Rivendell and this service is scheduled for a contract-preserving rewrite in **Rust** (Slice 12 in `../rivendell-forge-docs/roadmap.md`). Limit Swift changes here to critical bug or contract fixes; do not add new Swift features or non-essential refactors.
 
 Service-level instructions for AI agents and contributors working in **The Forge of Rivendell — Materials Service** (Swift 6).
 
@@ -8,8 +8,8 @@ Service-level instructions for AI agents and contributors working in **The Forge
 
 Always consult sibling `../rivendell-forge-docs/` before changing contracts or behavior:
 - `../rivendell-forge-docs/AGENTS.md`
-- `../rivendell-forge-docs/docs/adr/0008-internal-grpc-boundary.md`
-- `../rivendell-forge-docs/docs/adr/0010-swift-service-stack-and-testing.md`
+- `../rivendell-forge-docs/adr/0008-internal-grpc-boundary.md`
+- `../rivendell-forge-docs/adr/0010-swift-service-stack-and-testing.md`
 - `../rivendell-forge-docs/specs/004-materials-service.md`
 - `../rivendell-forge-docs/proto/forge/materials/v1/{service,events}.proto`
 - `../rivendell-forge-docs/openapi/materials-v1.yaml`

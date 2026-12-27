@@ -20,7 +20,7 @@ flowchart LR
 
 ## Quickstart
 
-Configuration defaults load from `config/default.yaml` (baked into `/etc/forge/default.yaml` in the container) with optional `CONFIG_FILE` overlay, env vars, and `DATABASE_PASSWORD_FILE` per [ADR 0011](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/docs/adr/0011-config-and-secrets-vault.md).
+Configuration defaults load from `config/default.yaml` (baked into `/etc/forge/default.yaml` in the container) with optional `CONFIG_FILE` overlay, env vars, and `DATABASE_PASSWORD_FILE` per [ADR 0011](https://github.com/rojoherrero/rivendell-forge-docs/blob/main/adr/0011-config-and-secrets-vault.md).
 
 ```bash
 DATABASE_PASSWORD=<materials_db_password> swift run materials  # Local run against Compose Postgres + NATS
