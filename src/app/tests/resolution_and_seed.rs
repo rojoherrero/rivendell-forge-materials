@@ -61,6 +61,12 @@ async fn consume_and_release_transitions_are_idempotent_and_reject_invalid_state
     assert_eq!(consumed.resolved_at, Some(clock.now()));
     let m = svc.get_material(&sm, mat.id).await.unwrap();
     assert_eq!((m.available_qty, m.reserved_qty), (6, 0));
+    let snap = store.snapshot();
+    assert_eq!(snap.movements.last().unwrap().delta_reserved, -4);
+    assert!(matches!(
+        snap.events.last().unwrap(),
+        OutboundMaterialEvent::Consumed { reservation_id, .. } if *reservation_id == r1.id
+    ));
 
     // Idempotent second consume -> no extra events/movements.
     let event_count_before = store.snapshot().events.len();
@@ -71,11 +77,14 @@ async fn consume_and_release_transitions_are_idempotent_and_reject_invalid_state
     assert_eq!(consumed_again.status, ReservationStatus::Consumed);
     assert_eq!(store.snapshot().events.len(), event_count_before);
 
-    // Releasing an already consumed reservation -> InvalidReservationState.
+    // Releasing an already consumed reservation -> InvalidReservationState("cannot release ...").
+    let rel_err = svc
+        .release_reservation(&sm, r1.id, "too late", "req-rel")
+        .await
+        .unwrap_err();
     assert!(matches!(
-        svc.release_reservation(&sm, r1.id, "too late", "req-rel")
-            .await,
-        Err(DomainError::InvalidReservationState(_))
+        rel_err,
+        DomainError::InvalidReservationState(ref msg) if msg.contains("cannot release")
     ));
 
     // Reserve 3 more -> avail 3, reserved 3, then release -> avail 6, reserved 0.
@@ -106,8 +115,14 @@ async fn consume_and_release_transitions_are_idempotent_and_reject_invalid_state
     assert_eq!(released.reason, "original reason");
     let m = svc.get_material(&sm, mat.id).await.unwrap();
     assert_eq!((m.available_qty, m.reserved_qty), (6, 0));
+    let snap = store.snapshot();
+    assert_eq!(snap.movements.last().unwrap().delta_reserved, -3);
+    assert!(matches!(
+        snap.events.last().unwrap(),
+        OutboundMaterialEvent::Released { reservation_id, expired: false, .. } if *reservation_id == r2.id
+    ));
 
-    // Idempotent second release; consuming released fails.
+    // Idempotent second release; consuming released fails with "cannot consume".
     assert_eq!(
         svc.release_reservation(&sm, r2.id, "again", "r")
             .await
@@ -115,14 +130,43 @@ async fn consume_and_release_transitions_are_idempotent_and_reject_invalid_state
             .status,
         ReservationStatus::Released
     );
+    let cons_err = svc
+        .consume_reservation(&sm, r2.id, "nope", "r")
+        .await
+        .unwrap_err();
     assert!(matches!(
-        svc.consume_reservation(&sm, r2.id, "nope", "r").await,
-        Err(DomainError::InvalidReservationState(_))
+        cons_err,
+        DomainError::InvalidReservationState(ref msg) if msg.contains("cannot consume")
     ));
     assert!(matches!(
         svc.consume_reservation(&sm, Uuid::now_v7(), "nope", "r")
             .await,
         Err(DomainError::NotFound(_))
+    ));
+
+    // Missing reserved material during explicit consume returns Internal error.
+    let r3 = svc
+        .reserve_materials(
+            &sm,
+            ReserveMaterialsInput {
+                reservation_key: "commission:missing-mat".to_string(),
+                commission_id: "missing-mat".to_string(),
+                items: vec![ReservationItem {
+                    material_id: mat.id,
+                    quantity: 1,
+                }],
+                ttl_seconds: None,
+                reason: "test".to_string(),
+            },
+            "req-3",
+        )
+        .await
+        .unwrap()
+        .reservation;
+    store.remove_material_directly(mat.id);
+    assert!(matches!(
+        svc.consume_reservation(&sm, r3.id, "done", "r").await,
+        Err(DomainError::Internal(_))
     ));
 }
 

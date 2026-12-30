@@ -1,10 +1,8 @@
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, Status as OtelStatus, TracerProvider as _};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use tonic::{Code, Request};
 use tracing::instrument::WithSubscriber;
@@ -30,10 +28,7 @@ use super::ports::MaterialsGrpcUseCases;
 use super::service::{MaterialsGrpcService, GRPC_SERVICE_NAME};
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 fn fixed_time() -> DateTime<Utc> {
@@ -415,7 +410,8 @@ async fn grpc_service_extracts_traceparent_and_records_server_spans() {
         .with_simple_exporter(exporter.clone())
         .build();
     let subscriber = Registry::default()
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("grpc-test")));
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("grpc-test")))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
 
     let uc = Arc::new(FakeGrpcUseCases::default());
     let verifier = Arc::new(FakeVerifier {
@@ -449,6 +445,39 @@ async fn grpc_service_extracts_traceparent_and_records_server_spans() {
         );
         grpc.reserve_materials(req).await.unwrap();
 
+        grpc.check_availability(authed_request(
+            pb::CheckAvailabilityRequest {
+                items: vec![pb::MaterialQuantity {
+                    material_id: mat_id.to_string(),
+                    quantity: 1,
+                }],
+            },
+            Some("req-grpc-avail"),
+        ))
+        .await
+        .unwrap();
+
+        let res_id = Uuid::now_v7();
+        grpc.consume_reservation(authed_request(
+            pb::ConsumeReservationRequest {
+                reservation_id: res_id.to_string(),
+                reason: "done".to_string(),
+            },
+            Some("req-grpc-consume"),
+        ))
+        .await
+        .unwrap();
+
+        grpc.release_reservation(authed_request(
+            pb::ReleaseReservationRequest {
+                reservation_id: res_id.to_string(),
+                reason: "rel".to_string(),
+            },
+            Some("req-grpc-release"),
+        ))
+        .await
+        .unwrap();
+
         *uc.next_error.lock().unwrap() = Some(DomainError::Forbidden("patron denied".to_string()));
         let err = grpc
             .get_reservation(authed_request(
@@ -466,7 +495,7 @@ async fn grpc_service_extracts_traceparent_and_records_server_spans() {
     .await;
 
     let spans = exporter.get_finished_spans().unwrap();
-    assert_eq!(spans.len(), 2);
+    assert_eq!(spans.len(), 5);
 
     let ok_span = &spans[0];
     assert_eq!(
@@ -486,7 +515,7 @@ async fn grpc_service_extracts_traceparent_and_records_server_spans() {
     assert!(has_attr(ok_span, "rpc.method", "ReserveMaterials"));
     assert!(has_attr(ok_span, "forge.request_id", "req-grpc-trace"));
 
-    let err_span = &spans[1];
+    let err_span = &spans[4];
     assert!(matches!(err_span.status, OtelStatus::Error { .. }));
 
     let _ = provider.shutdown();
@@ -588,7 +617,7 @@ async fn real_materials_service_wires_cleanly_into_grpc_service() {
     let released = grpc
         .release_reservation(authed_request(
             pb::ReleaseReservationRequest {
-                reservation_id: res_id,
+                reservation_id: res_id.clone(),
                 reason: "cancelled".to_string(),
             },
             None,
@@ -599,5 +628,54 @@ async fn real_materials_service_wires_cleanly_into_grpc_service() {
     assert_eq!(
         released.reservation.unwrap().status,
         pb::ReservationStatus::Released as i32
+    );
+
+    let fetched = grpc
+        .get_reservation(authed_request(
+            pb::GetReservationRequest {
+                reservation_id: res_id,
+                reservation_key: String::new(),
+            },
+            None,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        fetched.reservation.unwrap().status,
+        pb::ReservationStatus::Released as i32
+    );
+
+    let res2 = grpc
+        .reserve_materials(authed_request(
+            pb::ReserveMaterialsRequest {
+                reservation_key: "commission:e2e-consume".to_string(),
+                commission_id: "comm-e2e-consume".to_string(),
+                items: vec![pb::MaterialQuantity {
+                    material_id: mat.id.to_string(),
+                    quantity: 2,
+                }],
+                ttl_seconds: 0,
+                reason: "consume test".to_string(),
+            },
+            None,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let consumed = grpc
+        .consume_reservation(authed_request(
+            pb::ConsumeReservationRequest {
+                reservation_id: res2.reservation.unwrap().reservation_id,
+                reason: "forged".to_string(),
+            },
+            None,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        consumed.reservation.unwrap().status,
+        pb::ReservationStatus::Consumed as i32
     );
 }

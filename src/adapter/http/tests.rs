@@ -1,13 +1,11 @@
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
-use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, Status as OtelStatus, TracerProvider as _};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -29,10 +27,7 @@ use crate::domain::ports::{ReadinessChecker, TokenVerifier};
 use super::router::{build_router, AppState, MaterialsHttpUseCases};
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 fn fixed_time() -> DateTime<Utc> {
@@ -400,7 +395,30 @@ async fn material_and_reservation_routes_handle_happy_paths_filters_and_errors()
     let app = make_app(svc.clone(), verifier, true);
     let mat_id = Uuid::now_v7();
 
-    // 1. GET /v1/materials with filters
+    // 1. GET /v1/materials with filters (true and false)
+    let (st, _, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::get("/v1/materials?low_stock=false")
+                    .header("authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        svc.last_materials_filter
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .low_stock_only,
+        Some(false)
+    );
+
     let (st, body, _) = read_json(
         app.clone()
             .oneshot(
@@ -698,7 +716,8 @@ async fn tracing_middleware_emits_low_cardinality_server_spans_and_skips_probes(
         .with_simple_exporter(exporter.clone())
         .build();
     let subscriber = Registry::default()
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("http-mw-test")));
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("http-mw-test")))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
 
     let svc = Arc::new(FakeHttpService::default());
     let verifier = Arc::new(FakeVerifier {
@@ -838,4 +857,87 @@ async fn real_materials_service_wires_cleanly_into_http_router() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(listed["total"], 1);
+
+    let (st, list_all, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::get("/v1/materials")
+                    .header("authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(list_all["total"], 1);
+
+    let (st, fetched, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::get(format!("/v1/materials/{id}"))
+                    .header("authorization", "Bearer tok")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fetched["code"], "star_iron");
+
+    let (st, updated, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::patch(format!("/v1/materials/{id}"))
+                    .header("authorization", "Bearer tok")
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({ "notes": "Refined" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(updated["notes"], "Refined");
+
+    let (st, adjusted, _) = read_json(
+        app.clone()
+            .oneshot(
+                Request::post(format!("/v1/materials/{id}/adjustments"))
+                    .header("authorization", "Bearer tok")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "movement_type": "restock",
+                            "delta": 5,
+                            "reason": "delivery"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(adjusted["available_qty"], 25);
+
+    let (st, reservations, _) = read_json(
+        app.oneshot(
+            Request::get("/v1/materials/reservations")
+                .header("authorization", "Bearer tok")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reservations["total"], 0);
 }

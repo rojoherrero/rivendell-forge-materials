@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
@@ -8,9 +8,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, TracerProvider as _};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -31,10 +29,7 @@ use crate::domain::ports::TokenVerifier;
 use super::{JwksTokenVerifier, JwksVerifierConfig};
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 #[derive(Serialize)]
@@ -268,7 +263,8 @@ async fn remote_verifier_handles_rotation_ttl_rate_limit_and_otel_trace_injectio
         .with_simple_exporter(exporter.clone())
         .build();
     let subscriber = Registry::default()
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("jwks-test")));
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("jwks-test")))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
 
     let parent = tracing::info_span!("incoming_request");
     verifier
@@ -343,5 +339,110 @@ async fn remote_verifier_handles_rotation_ttl_rate_limit_and_otel_trace_injectio
         Err(DomainError::Unauthorized(_))
     ));
 
+    // 7. Recovery after outage: TTL-expired refresh succeeds and updates cache
+    *state.status.lock().unwrap() = StatusCode::OK;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    assert_eq!(
+        verifier
+            .verify(&tok_rotated_same_kid)
+            .await
+            .unwrap()
+            .identity_id,
+        sub
+    );
+
+    // 8. Malformed JSON from JWKS endpoint fails refresh cleanly
+    *state.body.lock().unwrap() = json!("not-an-object");
+    assert!(matches!(
+        verifier.refresh().await,
+        Err(DomainError::Unavailable(_))
+    ));
+
     let _ = provider.shutdown();
+}
+
+#[tokio::test]
+async fn remote_verifier_handles_unknown_kid_ttl_cache_curve_filter_and_network_error() {
+    init_propagator();
+    let key1 = TestEdKey::generate();
+    let key2 = TestEdKey::generate();
+    let sub = Uuid::now_v7();
+
+    let state = Arc::new(MockJwksState {
+        status: Mutex::new(StatusCode::OK),
+        body: Mutex::new(json!({
+            "keys": [
+                { "kty": "OKP", "crv": "P-256", "kid": "wrong-curve", "alg": "EdDSA", "x": key1.pub_x_b64url },
+                { "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA", "x": key1.pub_x_b64url }
+            ]
+        })),
+        requests: AtomicUsize::new(0),
+        last_traceparent: Mutex::new(None),
+    });
+    let url = spawn_mock_jwks(Arc::clone(&state)).await;
+
+    let verifier = JwksTokenVerifier::from_config(JwksVerifierConfig {
+        jwks_url: url,
+        issuer: "rivendell-forge-identity".to_string(),
+        audience: "rivendell-forge".to_string(),
+        cache_ttl: Duration::from_secs(60),
+        min_refresh_interval: Duration::from_millis(25),
+        http_timeout: Duration::from_secs(2),
+        jwt_leeway: Duration::from_secs(30),
+    })
+    .unwrap();
+
+    verifier.refresh().await.unwrap();
+    assert_eq!(state.requests.load(Ordering::SeqCst), 1);
+
+    // Non-Ed25519 OKP entry ("wrong-curve") was ignored
+    let wrong_curve_tok = key1.sign(Some("wrong-curve"), &valid_claims(sub, vec!["smith"]));
+    assert!(matches!(
+        verifier.verify(&wrong_curve_tok).await,
+        Err(DomainError::Unauthorized(_))
+    ));
+    // Rate limited right after initial fetch -> still 1 request
+    assert_eq!(state.requests.load(Ordering::SeqCst), 1);
+
+    // Wait past min_refresh_interval (while cache_ttl 60s is NOT expired):
+    // verifying known "k1" must NOT re-fetch!
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let tok1 = key1.sign(Some("k1"), &valid_claims(sub, vec!["smith"]));
+    assert_eq!(verifier.verify(&tok1).await.unwrap().identity_id, sub);
+    assert_eq!(state.requests.load(Ordering::SeqCst), 1);
+
+    // Publish new kid "k2" -> unknown kid triggers on-demand refresh and succeeds!
+    *state.body.lock().unwrap() = json!({
+        "keys": [
+            { "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA", "x": key1.pub_x_b64url },
+            { "kty": "OKP", "crv": "Ed25519", "kid": "k2", "alg": "EdDSA", "x": key2.pub_x_b64url }
+        ]
+    });
+    let tok2 = key2.sign(Some("k2"), &valid_claims(sub, vec!["steward"]));
+    assert_eq!(verifier.verify(&tok2).await.unwrap().identity_id, sub);
+    assert_eq!(state.requests.load(Ordering::SeqCst), 2);
+
+    // Immediately requesting another unknown kid "k3" is rate-limited (no 3rd request)
+    let tok3 = key2.sign(Some("k3"), &valid_claims(sub, vec!["steward"]));
+    assert!(matches!(
+        verifier.verify(&tok3).await,
+        Err(DomainError::Unauthorized(_))
+    ));
+    assert_eq!(state.requests.load(Ordering::SeqCst), 2);
+
+    // Network error on unreachable port returns Unavailable
+    let dead_verifier = JwksTokenVerifier::from_config(JwksVerifierConfig {
+        jwks_url: "http://127.0.0.1:1/.well-known/jwks.json".to_string(),
+        issuer: "rivendell-forge-identity".to_string(),
+        audience: "rivendell-forge".to_string(),
+        cache_ttl: Duration::from_secs(60),
+        min_refresh_interval: Duration::from_secs(10),
+        http_timeout: Duration::from_millis(200),
+        jwt_leeway: Duration::from_secs(30),
+    })
+    .unwrap();
+    assert!(matches!(
+        dead_verifier.refresh().await,
+        Err(DomainError::Unavailable(_))
+    ));
 }

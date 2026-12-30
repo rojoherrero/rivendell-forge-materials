@@ -1,6 +1,32 @@
 # Changelog — `rivendell-forge-materials`
 
-Reverse-chronological record of completed slices, refactors, verification results, and metrics for the Materials Service (Swift 6).
+Reverse-chronological record of completed slices, refactors, verification results, and metrics for the Materials Service (Rust; Swift 6 retired in Slice 12 per ADR 0015).
+
+---
+
+## 2026-12-30 — Slice 12: Rust Rewrite, Swift Retirement, Distroless `musl` OCI Image & QA Gates (#24–#28)
+
+### Summary of Changes
+- **Rust Hexagonal Core & Layered Config (`src/domain/`, `src/app/`, `src/config/`, `src/observability/`, `src/logging.rs`, `src/gen/`):**
+  - Rewrote `rivendell-forge-materials` in Rust (`tokio` + `axum` + `tonic` + `sqlx` + `async-nats` + `prost` + pure-Rust OTel 0.33, per ADR 0007 & ADR 0015) preserving 100% REST (`:8083`), internal gRPC (`:9093`), Postgres (`materials` schema), NATS JetStream (`FORGE_MATERIALS`), config (`config/default.yaml` + `DATABASE_PASSWORD_FILE`), and OTLP/HTTP observability parity.
+- **Persistence, Messaging & Background Workers (`migrations/`, `src/adapter/{postgres,nats,background,readiness}`):**
+  - Added idempotent embedded `sqlx::migrate!("./migrations")` SQL migrations (`0001_init_materials.sql`, `0002_outbox_trace_context.sql`) compatible with fresh and Swift-migrated databases.
+  - Implemented pool-backed `PostgresMaterialsReader`, transactional `PostgresUnitOfWork` (ascending-ID `SELECT ... FOR UPDATE`, `23505` -> `DomainError::Conflict`, post-commit `Notify` wakeup), Prost event codec + `NatsEventPublisher`, `CompositeReadinessChecker`, `OutboxRelay` (`FOR UPDATE SKIP LOCKED`, short-circuit on failure/timeout, mid-batch shutdown commit, `PRODUCER` OTel spans), and `ReservationSweeper` (draining chunks over `OverdueReservationExpirer`).
+- **HTTP, gRPC, JWKS & Entrypoint (`src/adapter/{jwks,http,grpc}`, `src/main.rs`):**
+  - Implemented hardened Ed25519 `JwksTokenVerifier` (TTL cache, single-flight refresh, rate-limited rotation refresh on signature mismatch, outbound W3C trace injection).
+  - Implemented Axum REST `:8083` (`openapi/materials-v1.yaml` parity, uniform `ApiJson` `400` errors, `MatchedPath` low-cardinality OTel spans excluding `/healthz`/`/readyz`), Tonic gRPC `:9093` (all 5 `MaterialsService` RPCs, Bearer JWT/RBAC, `SERVER` OTel spans), and `src/main.rs` (`--healthcheck` loopback self-probe + coordinated graceful shutdown).
+- **Swift Retirement, Distroless OCI Image & QA Tooling (`Containerfile`, `Makefile`, `.cargo/mutants.toml`, `tests/integration.rs`, `README.md`, `AGENTS.md`):**
+  - Removed all legacy Swift files (`Package.swift`, `Package.resolved`, `Sources/`, `Tests/`), consolidated `buf.gen.yaml` to Rust Prost/Tonic plugins, and added `[[bin]] name = "materials"` in `Cargo.toml`.
+  - Replaced `Containerfile` with multi-stage static `musl` Rust → `gcr.io/distroless/static-debian12:nonroot` (`/app/materials` + `/etc/forge/default.yaml`).
+  - Added full Rust `Makefile` (`gen-proto`, `fmt`, `lint`, `test`, `coverage`, parallel `mutants` & `mutants-diff`, `test-integration`, `build-image`, and `run-local` per Slice 21 / ADR 0017), `.cargo/mutants.toml`, and `#[ignore]` live Postgres + NATS integration suite (`tests/integration.rs`).
+
+### Metrics & Verification
+- **Format & lint (`make fmt`, `make lint`):** Clean (`cargo clippy --all-targets -- -D warnings`, 0 warnings).
+- **Unit tests (`make test`):** **87 passed** (86 lib + 1 bin `--healthcheck`, `0.11s`).
+- **Line coverage (`make coverage`):** **92.2%** lines (87.3% regions; `adapter/postgres/{materials,reservations,movements}_repo.rs` covered by integration suite).
+- **Mutation testing (`make mutants`):** **91.7%** (`caught=253`, `missed=23`, `timeout=0`, `unviable=56`); `make mutants-diff` passed.
+- **Integration (`make test-integration`):** Passed (`materials_end_to_end_postgres_http_grpc_sweeper_and_nats` in `0.33s` against ephemeral `infra/compose.test.yml` Postgres `:5433` + NATS `:4223`).
+- **OCI image (`make build-image`):** `localhost/rivendell-forge-materials:local` built cleanly at **10.8 MB** (`distroless/static-debian12:nonroot`).
 
 ---
 

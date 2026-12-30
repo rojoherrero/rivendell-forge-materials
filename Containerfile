@@ -1,29 +1,34 @@
 # syntax=docker/dockerfile:1
 
-FROM docker.io/library/swift:6.3-noble AS builder
+FROM docker.io/library/rust:alpine AS builder
+
+RUN apk add --no-cache musl-dev
 
 WORKDIR /src
 
-# Cache SwiftPM dependency resolution & build separately from source changes.
-COPY Package.swift Package.resolved ./
-RUN swift package resolve
+# Compile proc-macros for host while statically linking the musl target binary.
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
 
-COPY Sources ./Sources
-COPY Tests ./Tests
-RUN swift build -c release --product materials && \
-    cp "$(swift build -c release --show-bin-path)/materials" /out-materials
+# Cache dependency compilation separately from application source.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && \
+    echo "fn main() {}" > src/main.rs && \
+    echo "" > src/lib.rs && \
+    cargo build --release --locked --target x86_64-unknown-linux-musl && \
+    rm -rf src
 
-FROM docker.io/library/swift:6.3-noble-slim
+COPY migrations ./migrations
+COPY src ./src
+RUN touch src/main.rs src/lib.rs && \
+    cargo build --release --locked --target x86_64-unknown-linux-musl && \
+    cp /src/target/x86_64-unknown-linux-musl/release/materials /out-materials
 
-RUN useradd --uid 65532 --create-home --shell /usr/sbin/nologin nonroot
-WORKDIR /app
+FROM gcr.io/distroless/static-debian12:nonroot
 
 COPY --from=builder /out-materials /app/materials
 COPY config/default.yaml /etc/forge/default.yaml
-RUN chown nonroot:nonroot /app/materials /etc/forge/default.yaml && \
-    chmod 0644 /etc/forge/default.yaml
 
 EXPOSE 8083 9093
-USER 65532:65532
+USER nonroot:nonroot
 
 ENTRYPOINT ["/app/materials"]

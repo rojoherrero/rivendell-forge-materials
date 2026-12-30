@@ -1,10 +1,6 @@
-.build/
-.build-coverage/
-.swiftpm/
-target/
-mutants/
-coverage/
-*.xcodeproj
+/target/
+/mutants/
+/coverage/
 .DS_Store
 *.log
 work/

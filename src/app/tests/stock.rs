@@ -83,6 +83,22 @@ async fn adjust_stock_updates_ledger_and_emits_low_stock_only_on_crossing() {
         .unwrap();
     assert_eq!(still_low.available_qty, 2);
     assert_eq!(store.snapshot().events.len(), 5);
+
+    // Boundary: adjusting down to exact 0 with a 256-character reason must succeed.
+    let exact_zero = svc
+        .adjust_stock(
+            &st,
+            AdjustStockInput {
+                material_id: mat.id,
+                movement_type: MovementType::Adjustment,
+                delta: -2,
+                reason: "a".repeat(256),
+            },
+            "r-adj-zero",
+        )
+        .await
+        .unwrap();
+    assert_eq!(exact_zero.available_qty, 0);
 }
 
 #[tokio::test]

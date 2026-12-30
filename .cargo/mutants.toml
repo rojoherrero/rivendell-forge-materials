@@ -1,0 +1,49 @@
+# cargo-mutants configuration for rivendell-forge-materials
+# Scoped to high-leverage domain, application, JWKS/HTTP auth,
+# and configuration parsing/validation modules (matching smiths).
+
+output = "mutants"
+
+# All examined files belong to the library crate and are exercised by unit tests.
+additional_cargo_args = ["--lib"]
+
+examine_globs = [
+    "src/domain/model/*.rs",
+    "src/domain/events.rs",
+    "src/domain/errors.rs",
+    "src/app/mod.rs",
+    "src/app/catalog.rs",
+    "src/app/stock.rs",
+    "src/app/reservation.rs",
+    "src/app/reservation_queries.rs",
+    "src/app/reservation_resolution.rs",
+    "src/app/seed.rs",
+    "src/adapter/jwks/mod.rs",
+    "src/adapter/jwks/cache.rs",
+    "src/adapter/http/auth.rs",
+    "src/config/validate.rs",
+    "src/config/duration.rs",
+]
+
+exclude_globs = [
+    "**/tests.rs",
+    "**/tests/**",
+    "**/test_fakes/**",
+    "src/main.rs",
+    "src/gen/**",
+    "src/logging.rs",
+    "src/observability/**",
+    "src/adapter/postgres/**",
+    "src/adapter/nats/**",
+    "src/adapter/readiness.rs",
+    "src/adapter/background/**",
+    "src/adapter/http/router.rs",
+    "src/adapter/http/handlers.rs",
+    "src/adapter/http/dto.rs",
+    "src/adapter/http/error.rs",
+    "src/adapter/http/tracing_middleware.rs",
+    "src/adapter/grpc/**",
+]
+
+# Keep regex exclusions minimal and documented (only genuine equivalent/formatting mutants).
+exclude_re = []

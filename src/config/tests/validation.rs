@@ -172,4 +172,18 @@ fn validates_outbox_auth_materials_logging_and_observability() {
             "expected error for {overlay}"
         );
     }
+
+    // Boundary: outbox.base_backoff == outbox.max_backoff must be accepted.
+    let mut files = base_files();
+    files.insert(
+        "/etc/forge/eq.yaml".to_string(),
+        "outbox:\n  base_backoff: 5s\n  max_backoff: 5s\n".to_string(),
+    );
+    let mut env = base_env();
+    env.insert("CONFIG_FILE".to_string(), "/etc/forge/eq.yaml".to_string());
+    let cfg = load_with(files, env).expect("equal base/max backoff should be valid");
+    assert_eq!(cfg.outbox.base_backoff, cfg.outbox.max_backoff);
+
+    // Exercise real-disk default LoadOptions via load_healthcheck_port()
+    assert_eq!(crate::config::load_healthcheck_port().unwrap(), 8083);
 }
