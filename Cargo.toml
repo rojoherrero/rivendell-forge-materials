@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 
+[[bin]]
+name = "materials"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 async-nats = { version = "0.39", default-features = false, features = ["ring"] }

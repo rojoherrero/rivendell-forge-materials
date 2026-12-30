@@ -2,10 +2,8 @@
 .gitignore
 .containerignore
 Containerfile
-.build
-.build-coverage
-.swiftpm
-*.xcodeproj
+target
+mutants
 coverage
 work
 buf.gen.yaml
@@ -14,6 +12,7 @@ LICENSE
 README.md
 AGENTS.md
 CHANGELOG.md
+.cargo
 .env
 .env.*
 **/*.log

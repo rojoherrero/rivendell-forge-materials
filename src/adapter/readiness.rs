@@ -174,5 +174,16 @@ mod tests {
             err,
             DomainError::Unavailable("nats unavailable: socket closed".to_string())
         );
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://materials_user:pw@127.0.0.1:1/rivendell_forge")
+            .expect("lazy pool");
+        let pg_probe = PostgresReadinessProbe::new(pool);
+        assert_eq!(pg_probe.name(), "postgres");
+        assert!(matches!(
+            pg_probe.check().await,
+            Err(DomainError::Unavailable(_))
+        ));
     }
 }

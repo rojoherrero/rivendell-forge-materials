@@ -1,11 +1,7 @@
-use std::sync::Once;
-
 use async_nats::header::NATS_MESSAGE_ID;
 use async_nats::jetstream::stream::StorageType;
 use chrono::{DateTime, Utc};
-use opentelemetry::global;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use prost::Message;
 use tracing_subscriber::layer::SubscriberExt;
@@ -29,10 +25,7 @@ use super::codec::{
 use super::publisher::{build_publish_headers, materials_stream_config, MATERIALS_SUBJECT_FILTER};
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 fn fixed_time() -> DateTime<Utc> {

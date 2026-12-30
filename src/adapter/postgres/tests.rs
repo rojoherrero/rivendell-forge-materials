@@ -1,12 +1,10 @@
 use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use opentelemetry::global;
 use opentelemetry::trace::TracerProvider as _;
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use prost::Message;
 use sqlx::error::{DatabaseError, ErrorKind};
@@ -34,10 +32,7 @@ use super::outbox_repo::{build_outbox_insert_params, PostgresOutboxStore};
 use super::unit_of_work::{PostgresMaterialsReader, PostgresUnitOfWork};
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 fn fixed_time() -> DateTime<Utc> {
@@ -365,6 +360,10 @@ async fn lazy_pool_constructors_wire_without_live_database() {
         .expect("lazy pool");
 
     let _reader = PostgresMaterialsReader::new(pool.clone());
+    assert!(super::materials_repo::find_materials_by_ids(&pool, &[])
+        .await
+        .unwrap()
+        .is_empty());
     let _uow = PostgresUnitOfWork::new(pool.clone());
     let _uow_notify = PostgresUnitOfWork::with_outbox_notify(pool.clone(), Arc::new(Notify::new()));
     let _outbox_store = PostgresOutboxStore::new(pool.clone());

@@ -1,13 +1,11 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use opentelemetry::global;
 use opentelemetry::trace::{SpanKind, Status, TracerProvider as _};
-use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use sqlx::postgres::PgPoolOptions;
 use tokio::sync::{watch, Notify};
@@ -34,10 +32,7 @@ use super::reservation_sweeper::{
 };
 
 fn init_propagator() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        global::set_text_map_propagator(TraceContextPropagator::new());
-    });
+    crate::observability::tests::init_test_tracing();
 }
 
 #[derive(Clone)]
@@ -518,7 +513,8 @@ async fn relay_reconstructs_parent_context_and_emits_producer_span() {
         .with_simple_exporter(exporter.clone())
         .build();
     let subscriber = Registry::default()
-        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("outbox-relay-test")));
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("outbox-relay-test")))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
 
     let trace_hex = "0af7651916cd43dd8448eb211c80319c";
     let parent_span_hex = "b7ad6b7169203331";
@@ -600,17 +596,18 @@ async fn relay_reconstructs_parent_context_and_emits_producer_span() {
         .with_simple_exporter(err_exporter.clone())
         .build();
     let err_sub = Registry::default()
-        .with(tracing_opentelemetry::layer().with_tracer(err_provider.tracer("outbox-err-test")));
+        .with(tracing_opentelemetry::layer().with_tracer(err_provider.tracer("outbox-err-test")))
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink));
 
     let ev_fail = Uuid::now_v7();
-    let err_rows = Arc::new(Mutex::new(vec![make_row(
-        50,
-        ev_fail,
-        Utc::now() - chrono::Duration::seconds(1),
-    )]));
+    let ev_timeout = Uuid::now_v7();
+    let err_rows = Arc::new(Mutex::new(vec![
+        make_row(50, ev_fail, Utc::now() - chrono::Duration::seconds(1)),
+        make_row(51, ev_timeout, Utc::now() - chrono::Duration::seconds(1)),
+    ]));
     let err_relay = OutboxRelay::with_store(
         Arc::new(FakeStore {
-            rows: err_rows,
+            rows: Arc::clone(&err_rows),
             fail_claim: false,
         }),
         Arc::new(FakePublisher {
@@ -621,17 +618,35 @@ async fn relay_reconstructs_parent_context_and_emits_producer_span() {
         Arc::new(Notify::new()),
         OutboxRelayConfig::default(),
     );
-    assert_eq!(
-        err_relay
-            .process_batch()
-            .with_subscriber(err_sub)
-            .await
-            .unwrap(),
-        1
+    let timeout_relay = OutboxRelay::with_store(
+        Arc::new(FakeStore {
+            rows: err_rows,
+            fail_claim: false,
+        }),
+        Arc::new(FakePublisher {
+            fail_ids: Mutex::new(HashSet::new()),
+            delay: Duration::from_millis(50),
+            published: Mutex::new(Vec::new()),
+        }),
+        Arc::new(Notify::new()),
+        OutboxRelayConfig {
+            publish_timeout: Duration::from_millis(15),
+            ..OutboxRelayConfig::default()
+        },
     );
+    let (err_count, timeout_count) = async {
+        let e = err_relay.process_batch().await.unwrap();
+        let t = timeout_relay.process_batch().await.unwrap();
+        (e, t)
+    }
+    .with_subscriber(err_sub)
+    .await;
+    assert_eq!(err_count, 1);
+    assert_eq!(timeout_count, 1);
     let err_spans = err_exporter.get_finished_spans().unwrap();
-    assert_eq!(err_spans.len(), 1);
+    assert_eq!(err_spans.len(), 2);
     assert!(matches!(err_spans[0].status, Status::Error { .. }));
+    assert!(matches!(err_spans[1].status, Status::Error { .. }));
 
     // Exercise OutboxRelay::new lazy-pool constructor wiring
     let lazy_pool = PgPoolOptions::new()

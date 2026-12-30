@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use opentelemetry::global;
 use opentelemetry::trace::{
@@ -10,6 +10,9 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use prost::Message;
 use tonic::metadata::{MetadataMap, MetadataValue};
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::Interest;
+use tracing::{Event, Metadata, Subscriber};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::Registry;
@@ -60,6 +63,38 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuffer {
     fn make_writer(&'a self) -> Self::Writer {
         BufferWriter(Arc::clone(&self.0))
     }
+}
+
+struct TestInterestSentinel;
+
+impl Subscriber for TestInterestSentinel {
+    fn register_callsite(&self, _metadata: &'static Metadata<'static>) -> Interest {
+        Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+    fn event(&self, _event: &Event<'_>) {}
+    fn enter(&self, _span: &Id) {}
+    fn exit(&self, _span: &Id) {}
+}
+
+static TEST_TRACING_INIT: Once = Once::new();
+
+pub(crate) fn init_test_tracing() {
+    TEST_TRACING_INIT.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(TestInterestSentinel);
+        global::set_text_map_propagator(TraceContextPropagator::new());
+    });
+    tracing::callsite::rebuild_interest_cache();
 }
 
 fn sample_remote_context() -> Context {
@@ -362,4 +397,134 @@ fn generated_protobuf_messages_encode_and_decode_cleanly() {
     };
     let ev_decoded = MaterialCreated::decode(ev.encode_to_vec().as_slice()).unwrap();
     assert_eq!(ev_decoded, ev);
+}
+
+#[test]
+fn propagation_extractors_and_injectors_handle_keys_and_edge_cases() {
+    use opentelemetry::propagation::{Extractor, Injector};
+
+    use super::propagation::{
+        GrpcMetadataExtractor, GrpcMetadataInjector, NatsHeaderExtractor, NatsHeaderInjector,
+        TraceCarrier, TraceCarrierExtractor,
+    };
+
+    init_test_tracing();
+
+    let mut carrier = TraceCarrier::default();
+    carrier.set("other-key", "ignored".to_string());
+    assert!(carrier.traceparent.is_empty());
+
+    let ext = TraceCarrierExtractor {
+        traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        tracestate: "forge=1",
+    };
+    assert_eq!(ext.keys(), vec![TRACEPARENT_HEADER, TRACESTATE_HEADER]);
+    assert_eq!(ext.get("unknown"), None);
+
+    let mut nats_hdrs = async_nats::HeaderMap::new();
+    {
+        let mut inj = NatsHeaderInjector(&mut nats_hdrs);
+        inj.set("X-Custom", "  val  ".to_string());
+        inj.set("X-Blank", "   ".to_string());
+        inj.set(TRACEPARENT_HEADER, "00-abc-def-01".to_string());
+        inj.set(TRACESTATE_HEADER, "k=v".to_string());
+    }
+    let nats_ext = NatsHeaderExtractor(&nats_hdrs);
+    assert!(nats_ext.keys().contains(&"x-custom"));
+    assert_eq!(nats_ext.get("x-custom"), Some("val"));
+    assert_eq!(nats_ext.get("missing"), None);
+
+    let mut grpc_meta = MetadataMap::new();
+    {
+        let mut inj = GrpcMetadataInjector(&mut grpc_meta);
+        inj.set("X-Blank", "   ".to_string());
+        inj.set("invalid key!", "v".to_string());
+        inj.set("x-custom", "ok".to_string());
+        inj.set(TRACEPARENT_HEADER, "00-abc-def-01".to_string());
+    }
+    let grpc_ext = GrpcMetadataExtractor(&grpc_meta);
+    assert!(grpc_ext.keys().contains(&"x-custom"));
+    assert_eq!(grpc_ext.get("x-custom"), Some("ok"));
+    assert_eq!(grpc_ext.get("missing"), None);
+}
+
+#[tokio::test]
+async fn reqwest_otlp_client_and_otel_log_layer_cover_transport_and_correlation() {
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::Router;
+    use opentelemetry_http::{Bytes, HttpClient};
+    use tokio::net::TcpListener;
+    use tracing::instrument::WithSubscriber;
+    use tracing::Instrument;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::Registry;
+
+    use super::otlp_logs::otel_log_layer;
+    use super::tracer::ReqwestOtlpHttpClient;
+
+    init_test_tracing();
+
+    let app = Router::new()
+        .route("/v1/traces", post(|| async { (StatusCode::OK, "ok") }))
+        .route(
+            "/v1/oversized",
+            post(|| async { (StatusCode::OK, vec![b'x'; 4 * 1024 * 1024 + 1]) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = ReqwestOtlpHttpClient::new(Duration::from_secs(2)).unwrap();
+    let req = http::Request::builder()
+        .method("POST")
+        .uri(format!("http://{addr}/v1/traces"))
+        .body(Bytes::from_static(b"payload"))
+        .unwrap();
+    let resp = client.send_bytes(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.body().as_ref(), b"ok");
+
+    let big_req = http::Request::builder()
+        .method("POST")
+        .uri(format!("http://{addr}/v1/oversized"))
+        .body(Bytes::new())
+        .unwrap();
+    assert!(client.send_bytes(big_req).await.is_err());
+
+    // Exercise TraceCorrelatedOtelLogLayer with active span, without span, and internal target
+    let obs_cfg = ObservabilityConfig {
+        service_name: "rivendell-forge-materials".to_string(),
+        otlp_endpoint: format!("http://{addr}"),
+        sampler: "always_on".to_string(),
+        sampler_arg: 1.0,
+    };
+    let logger_provider = build_logger_provider(&obs_cfg).unwrap().unwrap();
+    let exporter = InMemorySpanExporter::default();
+    let tracer_provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter)
+        .build();
+    let subscriber = Registry::default()
+        .with(tracing_opentelemetry::layer().with_tracer(tracer_provider.tracer("log-layer-test")))
+        .with(otel_log_layer(&logger_provider));
+
+    async {
+        tracing::info!("outside span");
+        tracing::info!(target: "opentelemetry", "suppressed internal log");
+        let span = tracing::info_span!("correlated_span");
+        async {
+            tracing::info!("inside active span");
+        }
+        .instrument(span)
+        .await;
+    }
+    .with_subscriber(subscriber)
+    .await;
+
+    let guard = TracerGuard::from_providers(Some(tracer_provider), Some(logger_provider));
+    guard.shutdown().await;
 }
