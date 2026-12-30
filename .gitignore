@@ -7,4 +7,4 @@ coverage/
 *.xcodeproj
 .DS_Store
 *.log
-plan/
+work/

@@ -7,7 +7,7 @@ Containerfile
 .swiftpm
 *.xcodeproj
 coverage
-plan
+work
 buf.gen.yaml
 Makefile
 LICENSE
